@@ -1,5 +1,6 @@
 module licompto;
 import :codec;
+import :huffman;
 import licrypto;
 
 using namespace rstd::prelude;
@@ -76,43 +77,17 @@ struct Call {
 };
 
 struct Huffman {
-    unsigned count[16] {};
-    unsigned first_code[16] {};
-    unsigned first_symbol[16] {};
-    unsigned symbols[288] {};
-    unsigned maximum = 0;
+    CanonicalHuffman<288, 15> codes;
 
     auto build(const unsigned* lengths, unsigned size, bool empty, bool single, unsigned limit = 15)
         -> bool {
-        for (auto& value : count) value = 0;
-        maximum       = 0;
-        unsigned used = 0;
-        for (unsigned i = 0; i < size; ++i) {
-            if (lengths[i] > limit) return false;
-            if (lengths[i] != 0) {
-                ++count[lengths[i]];
-                ++used;
-                if (lengths[i] > maximum) maximum = lengths[i];
-            }
-        }
-        if (used == 0) return empty;
-        int left = 1;
-        for (unsigned i = 1; i <= limit; ++i) {
-            left = left * 2 - static_cast<int>(count[i]);
-            if (left < 0) return false;
-        }
-        if (left != 0 && ! (single && used == 1 && count[1] == 1)) return false;
-        unsigned code = 0, offset = 0;
-        unsigned next[16] {};
-        for (unsigned i = 1; i <= 15; ++i) {
-            code            = (code + count[i - 1]) << 1;
-            first_code[i]   = code;
-            first_symbol[i] = next[i] = offset;
-            offset += count[i];
-        }
-        for (unsigned i = 0; i < size; ++i)
-            if (lengths[i] != 0) symbols[next[lengths[i]]++] = i;
-        return true;
+        auto built = decltype(codes)::from_lengths(
+            slice<unsigned>::from_raw_parts(lengths, usize(size)), limit);
+        if (built.is_err()) return false;
+        codes      = built.unwrap();
+        auto count = codes.symbol_count();
+        if (count == 0) return empty;
+        return codes.complete() || (single && count == 1 && codes.max_length() == 1);
     }
 };
 
@@ -168,17 +143,15 @@ struct RawInflate {
         return true;
     }
     auto read_symbol(Call& c, const Huffman& tree) -> int {
-        while (symbol_length < tree.maximum) {
+        while (symbol_length < tree.codes.max_length()) {
             unsigned bit;
             if (! take(c, 1, bit)) return -1;
             symbol_code = (symbol_code << 1) | bit;
             ++symbol_length;
-            auto offset = symbol_code - tree.first_code[symbol_length];
-            if (symbol_code >= tree.first_code[symbol_length] &&
-                offset < tree.count[symbol_length]) {
-                auto result = tree.symbols[tree.first_symbol[symbol_length] + offset];
+            auto decoded = tree.codes.lookup(symbol_length, symbol_code);
+            if (decoded.is_some()) {
                 symbol_code = symbol_length = 0;
-                return static_cast<int>(result);
+                return static_cast<int>(decoded.unwrap().to_primitive());
             }
         }
         c.fail(Error::InvalidData());

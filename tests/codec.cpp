@@ -4,6 +4,35 @@ import rstd;
 using namespace rstd::prelude;
 using namespace rstd::literals;
 
+TEST(CanonicalHuffman, SupportsOrderedSymbolsAndIncompleteCodes) {
+    using Codes = licompto::CanonicalHuffman<4>;
+    const array<unsigned, 2> counts { 1u, 1u };
+    const array<unsigned, 2> symbols { 93u, 7u };
+    auto table = Codes::from_counts(counts.as_slice(), symbols.as_slice()).unwrap();
+    EXPECT_FALSE(table.complete());
+    EXPECT_EQ(table.max_length(), 2u);
+    EXPECT_EQ(table.lookup(1, 0).unwrap(), u32(93));
+    EXPECT_EQ(table.lookup(2, 2).unwrap(), u32(7));
+    EXPECT_TRUE(table.lookup(2, 3).is_none());
+
+    const array<unsigned, 2> oversubscribed { 2u, 1u };
+    const array<unsigned, 3> symbols3 { 93u, 7u, 5u };
+    EXPECT_TRUE(Codes::from_counts(oversubscribed.as_slice(), symbols3.as_slice()).is_err());
+    EXPECT_TRUE(Codes::from_counts(counts.as_slice(), symbols3.as_slice()).is_err());
+}
+
+TEST(CanonicalHuffman, BuildsCompleteCodesFromIndexedLengths) {
+    using Codes = licompto::CanonicalHuffman<4>;
+    const array<unsigned, 4> lengths { 2u, 1u, 0u, 2u };
+    auto                     table = Codes::from_lengths(lengths.as_slice()).unwrap();
+    EXPECT_TRUE(table.complete());
+    EXPECT_EQ(table.symbol_count(), 3u);
+    EXPECT_EQ(table.lookup(1, 0).unwrap(), u32(1));
+    EXPECT_EQ(table.lookup(2, 2).unwrap(), u32(0));
+    EXPECT_EQ(table.lookup(2, 3).unwrap(), u32(3));
+    EXPECT_TRUE(Codes::from_lengths(lengths.as_slice(), 1).is_err());
+}
+
 template<typename E, typename D>
 void check_roundtrip() {
     auto bytes   = licompto::compress<E>("hello hello hello hello hello"_bytes).unwrap();
