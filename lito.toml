@@ -11,7 +11,7 @@ archive = "licompto"
 
 [[test]]
 name = "licompto-tests"
-sources = ["tests/main.cpp", "tests/codec.cpp", "tests/io.cpp"]
+sources = ["tests/main.cpp", "tests/codec.cpp", "tests/io.cpp", "tests/lzw.cpp"]
 
 [profile.base]
 safety = true

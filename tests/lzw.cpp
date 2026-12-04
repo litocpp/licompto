@@ -1,0 +1,138 @@
+#include <rstd/test/gtest.hpp>
+import licompto;
+
+using namespace rstd::prelude;
+using namespace rstd::literals;
+
+namespace
+{
+constexpr usize working_limit(32 * 1024);
+
+struct CodeWriter {
+    Vec<u8>  bytes;
+    unsigned buffered {}, bits {};
+
+    void push(unsigned code, unsigned width) {
+        buffered |= code << bits;
+        bits += width;
+        while (bits >= 8) {
+            bytes.push(u8(buffered & 255u));
+            buffered >>= 8;
+            bits -= 8;
+        }
+    }
+
+    auto finish() && -> Vec<u8> {
+        if (bits != 0) bytes.push(u8(buffered));
+        return rstd::move(bytes);
+    }
+};
+
+void expect_fragmented(slice<u8> encoded, slice<u8> expected) {
+    auto decoder =
+        licompto::LzwDecoder::make(u8(2), u64(expected.len().to_primitive()), working_limit)
+            .unwrap();
+    Vec<u8>      output;
+    array<u8, 1> byte {};
+    usize        offset {};
+    for (;;) {
+        auto remaining = encoded.len() - offset;
+        auto count     = rstd::cmp::min(remaining, usize(1));
+        auto progress  = decoder.process(encoded.subslice(offset, count),
+                                         byte.as_mut_slice(),
+                                         count == remaining ? licompto::InputEnd::End
+                                                            : licompto::InputEnd::More);
+        ASSERT_TRUE(progress.is_ok());
+        auto step = progress.unwrap();
+        offset += step.consumed;
+        if (step.written != usize()) output.push(byte[usize()]);
+        if (step.status == licompto::StreamStatus::StreamEnd) break;
+        ASSERT_TRUE(step.consumed != usize() || step.written != usize());
+    }
+    EXPECT_EQ(offset, encoded.len());
+    EXPECT_EQ(output.as_slice(), expected);
+}
+} // namespace
+
+TEST(Lzw, ReadsSelfReferentialCodesAcrossInputAndOutputBoundaries) {
+    CodeWriter writer;
+    writer.push(4, 3);
+    writer.push(0, 3);
+    writer.push(6, 3);
+    writer.push(7, 3);
+    writer.push(8, 4);
+    writer.push(5, 4);
+    auto encoded = rstd::move(writer).finish();
+    expect_fragmented(encoded.as_slice(), "\0\0\0\0\0\0\0\0\0\0"_bytes);
+}
+
+TEST(Lzw, GrowsToTwelveBitsAndDefersClearOnFullDictionary) {
+    CodeWriter writer;
+    Vec<u8>    expected;
+    writer.push(4, 3);
+    for (unsigned width = 3; width <= 12; ++width) {
+        // With two literal bits, three literals precede width four. Each later
+        // width accounts for half of its code space before the next increase.
+        unsigned count = width == 3 ? 3 : 1u << (width - 1);
+        if (width == 12) count += 8;
+        for (unsigned i = 0; i < count; ++i) {
+            const auto symbol = expected.len().to_primitive() & 1u;
+            writer.push(unsigned(symbol), width);
+            expected.push(u8(symbol));
+        }
+    }
+    writer.push(6, 12);
+    expected.push(u8());
+    expected.push(u8(1));
+    writer.push(4, 12);
+    writer.push(3, 3);
+    expected.push(u8(3));
+    writer.push(5, 3);
+    auto encoded = rstd::move(writer).finish();
+    expect_fragmented(encoded.as_slice(), expected.as_slice());
+}
+
+TEST(Lzw, FinishesAtEndCodeWithAnExactlyFilledOutput) {
+    auto         decoder = licompto::LzwDecoder::make(u8(2), u64(1), working_limit).unwrap();
+    array<u8, 1> output {};
+    auto         result =
+        decoder.process("\x44\x01tail"_bytes, output.as_mut_slice(), licompto::InputEnd::End);
+    ASSERT_TRUE(result.is_ok());
+    auto progress = result.unwrap();
+    EXPECT_EQ(progress.consumed, usize(2));
+    EXPECT_EQ(progress.written, usize(1));
+    EXPECT_TRUE(progress.status == licompto::StreamStatus::StreamEnd);
+    EXPECT_EQ(output[usize()], u8());
+
+    auto after = decoder.process("tail"_bytes, {}).unwrap();
+    EXPECT_TRUE(after.status == licompto::StreamStatus::StreamEnd);
+    EXPECT_EQ(after.consumed, usize());
+}
+
+TEST(Lzw, ReportsTruncationInvalidCodeAndLimits) {
+    auto working = licompto::LzwDecoder::make(u8(2), u64(1), usize(1));
+    ASSERT_TRUE(working.is_err());
+    EXPECT_TRUE(working.unwrap_err().is_LimitExceeded());
+    auto width = licompto::LzwDecoder::make(u8(1), u64(1), working_limit);
+    ASSERT_TRUE(width.is_err());
+    EXPECT_TRUE(width.unwrap_err().is_InvalidOptions());
+
+    array<u8, 2> output {};
+    auto         truncated = licompto::LzwDecoder::make(u8(2), u64(1), working_limit).unwrap();
+    auto         short_input =
+        truncated.process("\x04"_bytes, output.as_mut_slice(), licompto::InputEnd::End);
+    ASSERT_TRUE(short_input.is_err());
+    const auto& short_error = short_input.unwrap_err();
+    EXPECT_TRUE(short_error.is_UnexpectedEof());
+    EXPECT_EQ(short_error.input_offset(), u64(1));
+
+    auto invalid  = licompto::LzwDecoder::make(u8(2), u64(1), working_limit).unwrap();
+    auto bad_code = invalid.process("\x3c"_bytes, output.as_mut_slice());
+    ASSERT_TRUE(bad_code.is_err());
+    EXPECT_TRUE(bad_code.unwrap_err().is_InvalidData());
+
+    auto too_much = licompto::LzwDecoder::make(u8(2), u64(), working_limit).unwrap();
+    auto exceeded = too_much.process("\x44\x01"_bytes, {}, licompto::InputEnd::End);
+    ASSERT_TRUE(exceeded.is_err());
+    EXPECT_TRUE(exceeded.unwrap_err().is_LimitExceeded());
+}
