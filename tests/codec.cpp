@@ -33,6 +33,37 @@ TEST(CanonicalHuffman, BuildsCompleteCodesFromIndexedLengths) {
     EXPECT_TRUE(Codes::from_lengths(lengths.as_slice(), 1).is_err());
 }
 
+TEST(CanonicalHuffmanView, StoresOnlyAssignedSymbols) {
+    using Codes = licompto::CanonicalHuffmanView<15>;
+    array<unsigned, 2328> lengths {};
+    lengths[usize(17)]   = 2;
+    lengths[usize(300)]  = 1;
+    lengths[usize(2327)] = 2;
+    array<u16, 4> storage { u16(), u16(), u16(), u16(42) };
+    auto          table = Codes::from_lengths(lengths.as_slice(), storage.as_mut_slice()).unwrap();
+    EXPECT_TRUE(table.complete());
+    EXPECT_EQ(table.symbol_count(), 3u);
+    EXPECT_EQ(table.max_length(), 2u);
+    EXPECT_EQ(table.lookup(1, 0).unwrap(), u32(300));
+    EXPECT_EQ(table.lookup(2, 2).unwrap(), u32(17));
+    EXPECT_EQ(table.lookup(2, 3).unwrap(), u32(2327));
+    EXPECT_EQ(storage[usize(3)], u16(42));
+}
+
+TEST(CanonicalHuffmanView, ValidatesBeforeWritingStorage) {
+    using Codes = licompto::CanonicalHuffmanView<15>;
+    const array<unsigned, 3> valid { 1u, 2u, 2u };
+    const array<unsigned, 3> oversubscribed { 1u, 1u, 1u };
+    array<u16, 3>            storage { u16(41), u16(42), u16(43) };
+    auto                     short_buffer = storage.as_mut_slice().subslice(usize(), usize(2));
+    EXPECT_TRUE(Codes::from_lengths(valid.as_slice(), short_buffer).is_err());
+    EXPECT_TRUE(Codes::from_lengths(valid.as_slice(), storage.as_mut_slice(), 1).is_err());
+    EXPECT_TRUE(Codes::from_lengths(oversubscribed.as_slice(), storage.as_mut_slice()).is_err());
+    EXPECT_EQ(storage[usize()], u16(41));
+    EXPECT_EQ(storage[usize(1)], u16(42));
+    EXPECT_EQ(storage[usize(2)], u16(43));
+}
+
 template<typename E, typename D>
 void check_roundtrip() {
     auto bytes   = licompto::compress<E>("hello hello hello hello hello"_bytes).unwrap();
