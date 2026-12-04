@@ -106,8 +106,7 @@ auto compress(slice<u8> input, EncodeOptions options = {}) -> CodecResult<Vec<u8
         auto p = step.unwrap();
         if (result.try_reserve(p.written).is_err()) return Err(Error::Allocation());
         for (usize i {}; i < p.written; ++i) result.push(output[i]);
-        input = slice<u8>::from_raw_parts(input.as_raw_ptr() + p.consumed.to_primitive(),
-                                          input.len() - p.consumed);
+        input = input.subslice(p.consumed, input.len() - p.consumed);
         if (p.status == StreamStatus::StreamEnd) return Ok(rstd::move(result));
     }
 }
@@ -126,8 +125,7 @@ auto decompress_prefix(slice<u8> input, DecodeOptions options) -> CodecResult<De
         auto p = step.unwrap();
         if (result.try_reserve(p.written).is_err()) return Err(Error::Allocation());
         for (usize i {}; i < p.written; ++i) result.push(output[i]);
-        input = slice<u8>::from_raw_parts(input.as_raw_ptr() + p.consumed.to_primitive(),
-                                          input.len() - p.consumed);
+        input = input.subslice(p.consumed, input.len() - p.consumed);
         consumed += p.consumed;
         if (p.status == StreamStatus::StreamEnd)
             return Ok(DecodedPrefix { rstd::move(result), consumed });

@@ -11,19 +11,22 @@ namespace licompto
 using Count = rstd::uint64_t;
 using Size  = rstd::size_t;
 
-constexpr unsigned length_base[29]    = { 3,  4,  5,  6,   7,   8,   9,   10,  11, 13,
-                                          15, 17, 19, 23,  27,  31,  35,  43,  51, 59,
-                                          67, 83, 99, 115, 131, 163, 195, 227, 258 };
-constexpr unsigned length_extra[29]   = { 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2,
-                                          2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0 };
-constexpr unsigned distance_base[30]  = { 1,    2,    3,    4,     5,     7,    9,    13,
-                                          17,   25,   33,   49,    65,    97,   129,  193,
-                                          257,  385,  513,  769,   1025,  1537, 2049, 3073,
-                                          4097, 6145, 8193, 12289, 16385, 24577 };
-constexpr unsigned distance_extra[30] = { 0, 0, 0, 0, 1, 1, 2, 2,  3,  3,  4,  4,  5,  5,  6,
-                                          6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13 };
-constexpr unsigned code_order[19]     = { 16, 17, 18, 0, 8,  7, 9,  6, 10, 5,
-                                          11, 4,  12, 3, 13, 2, 14, 1, 15 };
+constexpr array<unsigned, 29> length_base = { 3u,  4u,  5u,  6u,   7u,   8u,   9u,   10u,  11u, 13u,
+                                              15u, 17u, 19u, 23u,  27u,  31u,  35u,  43u,  51u, 59u,
+                                              67u, 83u, 99u, 115u, 131u, 163u, 195u, 227u, 258u };
+constexpr array<unsigned, 29> length_extra   = { 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 1u, 1u,
+                                                 1u, 1u, 2u, 2u, 2u, 2u, 3u, 3u, 3u, 3u,
+                                                 4u, 4u, 4u, 4u, 5u, 5u, 5u, 5u, 0u };
+constexpr array<unsigned, 30> distance_base  = { 1u,    2u,    3u,    4u,     5u,     7u,
+                                                 9u,    13u,   17u,   25u,    33u,    49u,
+                                                 65u,   97u,   129u,  193u,   257u,   385u,
+                                                 513u,  769u,  1025u, 1537u,  2049u,  3073u,
+                                                 4097u, 6145u, 8193u, 12289u, 16385u, 24577u };
+constexpr array<unsigned, 30> distance_extra = { 0u, 0u, 0u,  0u,  1u,  1u,  2u,  2u,  3u,  3u,
+                                                 4u, 4u, 5u,  5u,  6u,  6u,  7u,  7u,  8u,  8u,
+                                                 9u, 9u, 10u, 10u, 11u, 11u, 12u, 12u, 13u, 13u };
+constexpr array<unsigned, 19> code_order     = { 16u, 17u, 18u, 0u, 8u,  7u, 9u,  6u, 10u, 5u,
+                                                 11u, 4u,  12u, 3u, 13u, 2u, 14u, 1u, 15u };
 
 enum class Run
 {
@@ -34,34 +37,32 @@ enum class Run
 };
 
 struct Call {
-    const unsigned char* input;
-    Size                 input_size;
-    unsigned char*       output;
-    Size                 output_size;
-    Count&               total_in;
-    Count&               total_out;
-    Count                max_output;
-    Size                 consumed = 0;
-    Size                 written  = 0;
-    bool                 failed   = false;
-    Error                error    = Error::InvalidData();
+    slice<u8>     input;
+    mut_ref<u8[]> output;
+    Count&        total_in;
+    Count&        total_out;
+    Count         max_output;
+    Size          consumed = 0;
+    Size          written  = 0;
+    bool          failed   = false;
+    Error         error    = Error::InvalidData();
 
     void fail(Error value) {
         failed = true;
         error  = rstd::move(value);
     }
     auto byte(unsigned& value) -> bool {
-        if (consumed == input_size) return false;
+        if (consumed == input.len().to_primitive()) return false;
         if (total_in == ~Count(0)) {
             fail(Error::LimitExceeded());
             return false;
         }
-        value = input[consumed++];
+        value = input[usize(consumed++)].to_primitive();
         ++total_in;
         return true;
     }
     auto space() -> bool {
-        if (written == output_size) return false;
+        if (written == output.len().to_primitive()) return false;
         if (total_out >= max_output) {
             fail(Error::LimitExceeded());
             return false;
@@ -70,7 +71,7 @@ struct Call {
     }
     auto emit(unsigned value) -> bool {
         if (! space()) return false;
-        output[written++] = static_cast<unsigned char>(value);
+        output[usize(written++)] = u8(static_cast<unsigned char>(value));
         ++total_out;
         return true;
     }
@@ -79,10 +80,8 @@ struct Call {
 struct Huffman {
     CanonicalHuffman<288, 15> codes;
 
-    auto build(const unsigned* lengths, unsigned size, bool empty, bool single, unsigned limit = 15)
-        -> bool {
-        auto built = decltype(codes)::from_lengths(
-            slice<unsigned>::from_raw_parts(lengths, usize(size)), limit);
+    auto build(slice<unsigned> lengths, bool empty, bool single, unsigned limit = 15) -> bool {
+        auto built = decltype(codes)::from_lengths(lengths, limit);
         if (built.is_err()) return false;
         codes      = built.unwrap();
         auto count = codes.symbol_count();
@@ -109,17 +108,19 @@ struct RawInflate {
         Copy,
         Done
     };
-    State         state     = State::Header;
-    Count         bits      = 0;
-    unsigned      bit_count = 0;
-    unsigned char window[32768] {};
-    unsigned      position = 0, history = 0, window_limit = 32768;
-    unsigned      literal_lengths[288] {}, distance_lengths[32] {}, lengths[320] {};
-    Huffman       literal_tree, distance_tree, code_tree;
-    unsigned      symbol_code = 0, symbol_length = 0;
-    unsigned      hlit = 0, hdist = 0, hclen = 0, index = 0;
-    unsigned      repeat = 0, length = 0, distance = 0, symbol = 0;
-    bool          final_block = false;
+    State                       state     = State::Header;
+    Count                       bits      = 0;
+    unsigned                    bit_count = 0;
+    array<unsigned char, 32768> window {};
+    unsigned                    position = 0, history = 0, window_limit = 32768;
+    array<unsigned, 288>        literal_lengths {};
+    array<unsigned, 32>         distance_lengths {};
+    array<unsigned, 320>        lengths {};
+    Huffman                     literal_tree, distance_tree, code_tree;
+    unsigned                    symbol_code = 0, symbol_length = 0;
+    unsigned                    hlit = 0, hdist = 0, hclen = 0, index = 0;
+    unsigned                    repeat = 0, length = 0, distance = 0, symbol = 0;
+    bool                        final_block = false;
 
     void reset(unsigned limit = 32768) {
         state       = State::Header;
@@ -159,17 +160,17 @@ struct RawInflate {
     }
     auto emit(Call& c, unsigned value) -> bool {
         if (! c.emit(value)) return false;
-        window[position] = static_cast<unsigned char>(value);
-        position         = (position + 1) & 32767;
+        window[usize(position)] = static_cast<unsigned char>(value);
+        position                = (position + 1) & 32767;
         if (history < window_limit) ++history;
         return true;
     }
     void fixed() {
         for (unsigned i = 0; i < 288; ++i)
-            literal_lengths[i] = i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8;
+            literal_lengths[usize(i)] = i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8;
         for (auto& value : distance_lengths) value = 5;
-        literal_tree.build(literal_lengths, 288, false, false);
-        distance_tree.build(distance_lengths, 32, false, false);
+        literal_tree.build(literal_lengths.as_slice().subslice(usize(), usize(288)), false, false);
+        distance_tree.build(distance_lengths.as_slice().subslice(usize(), usize(32)), false, false);
     }
     auto run(Call& c) -> Run {
         unsigned value = 0;
@@ -219,16 +220,17 @@ struct RawInflate {
                     c.fail(Error::InvalidData());
                     return Run::Error;
                 }
-                for (unsigned i = 0; i < 19; ++i) lengths[i] = 0;
+                for (unsigned i = 0; i < 19; ++i) lengths[usize(i)] = 0;
                 index = 0;
                 state = State::CodeLengths;
                 break;
             case State::CodeLengths:
                 while (index < hclen) {
                     if (! take(c, 3, value)) return Run::Input;
-                    lengths[code_order[index++]] = value;
+                    lengths[usize(code_order[usize(index++)])] = value;
                 }
-                if (! code_tree.build(lengths, 19, false, false, 7)) {
+                if (! code_tree.build(
+                        lengths.as_slice().subslice(usize(), usize(19)), false, false, 7)) {
                     c.fail(Error::InvalidData());
                     return Run::Error;
                 }
@@ -237,8 +239,11 @@ struct RawInflate {
                 break;
             case State::Lengths:
                 if (index == hlit + hdist) {
-                    if (lengths[256] == 0 || ! literal_tree.build(lengths, hlit, false, true) ||
-                        ! distance_tree.build(lengths + hlit, hdist, true, true)) {
+                    if (lengths[usize(256)] == 0 ||
+                        ! literal_tree.build(
+                            lengths.as_slice().subslice(usize(), usize(hlit)), false, true) ||
+                        ! distance_tree.build(
+                            lengths.as_slice().subslice(usize(hlit), usize(hdist)), true, true)) {
                         c.fail(Error::InvalidData());
                         return Run::Error;
                     }
@@ -249,7 +254,7 @@ struct RawInflate {
                     auto next = read_symbol(c, code_tree);
                     if (next < 0) return next == -1 ? Run::Input : Run::Error;
                     if (next < 16) {
-                        lengths[index++] = static_cast<unsigned>(next);
+                        lengths[usize(index++)] = static_cast<unsigned>(next);
                         break;
                     }
                     if (next == 16 && index == 0) {
@@ -268,8 +273,8 @@ struct RawInflate {
                     return Run::Error;
                 }
                 {
-                    auto previous = repeat == 16 ? lengths[index - 1] : 0;
-                    while (value-- != 0) lengths[index++] = previous;
+                    auto previous = repeat == 16 ? lengths[usize(index - 1)] : 0;
+                    while (value-- != 0) lengths[usize(index++)] = previous;
                 }
                 state = State::Lengths;
                 break;
@@ -297,8 +302,8 @@ struct RawInflate {
                 state = State::Codes;
                 break;
             case State::LengthExtra:
-                if (! take(c, length_extra[symbol], value)) return Run::Input;
-                length = length_base[symbol] + value;
+                if (! take(c, length_extra[usize(symbol)], value)) return Run::Input;
+                length = length_base[usize(symbol)] + value;
                 state  = State::Distance;
                 break;
             case State::Distance: {
@@ -312,8 +317,8 @@ struct RawInflate {
                 state  = State::DistanceExtra;
             } break;
             case State::DistanceExtra:
-                if (! take(c, distance_extra[symbol], value)) return Run::Input;
-                distance = distance_base[symbol] + value;
+                if (! take(c, distance_extra[usize(symbol)], value)) return Run::Input;
+                distance = distance_base[usize(symbol)] + value;
                 if (distance > history) {
                     c.fail(Error::InvalidData());
                     return Run::Error;
@@ -322,7 +327,7 @@ struct RawInflate {
                 break;
             case State::Copy:
                 while (length != 0) {
-                    value = window[(position + 32768 - distance) & 32767];
+                    value = window[usize((position + 32768 - distance) & 32767)];
                     if (! emit(c, value)) return Run::Output;
                     --length;
                 }
@@ -349,141 +354,157 @@ struct RleCode {
 
 auto length_symbol(unsigned size) -> unsigned {
     unsigned i = 0;
-    while (i < 28 && size >= length_base[i + 1]) ++i;
+    while (i < 28 && size >= length_base[usize(i + 1)]) ++i;
     return i;
 }
 auto distance_symbol(unsigned size) -> unsigned {
     unsigned i = 0;
-    while (i < 29 && size >= distance_base[i + 1]) ++i;
+    while (i < 29 && size >= distance_base[usize(i + 1)]) ++i;
     return i;
 }
 
-void make_lengths(const unsigned* frequencies, unsigned size, unsigned limit, unsigned* lengths) {
-    unsigned weights[576] {}, parent[576] {}, used[288] {};
-    unsigned count = 0;
+void make_lengths(slice<unsigned>     frequencies,
+                  unsigned            size,
+                  unsigned            limit,
+                  mut_ref<unsigned[]> lengths) {
+    array<unsigned, 576> weights {};
+    array<unsigned, 576> parent {};
+    array<unsigned, 288> used {};
+    unsigned             count = 0;
     for (unsigned i = 0; i < size; ++i) {
-        lengths[i] = 0;
-        if (frequencies[i] != 0) used[count++] = i;
-        weights[i] = frequencies[i];
-        parent[i]  = 0;
+        lengths[usize(i)] = 0;
+        if (frequencies[usize(i)] != 0) used[usize(count++)] = i;
+        weights[usize(i)] = frequencies[usize(i)];
+        parent[usize(i)]  = 0;
     }
     if (count == 0) return;
     if (count == 1) {
-        lengths[used[0]] = 1;
+        lengths[usize(used[usize(0)])] = 1;
         return;
     }
     auto nodes = size;
     for (unsigned merge = 1; merge < count; ++merge) {
         unsigned a = 576, b = 576;
         for (unsigned i = 0; i < nodes; ++i) {
-            if (weights[i] == 0 || parent[i] != 0) continue;
-            if (a == 576 || weights[i] < weights[a]) {
+            if (weights[usize(i)] == 0 || parent[usize(i)] != 0) continue;
+            if (a == 576 || weights[usize(i)] < weights[usize(a)]) {
                 b = a;
                 a = i;
-            } else if (b == 576 || weights[i] < weights[b])
+            } else if (b == 576 || weights[usize(i)] < weights[usize(b)])
                 b = i;
         }
-        weights[nodes] = weights[a] + weights[b];
-        parent[nodes]  = 0;
-        parent[a] = parent[b] = nodes;
+        weights[usize(nodes)] = weights[usize(a)] + weights[usize(b)];
+        parent[usize(nodes)]  = 0;
+        parent[usize(a)] = parent[usize(b)] = nodes;
         ++nodes;
     }
     bool overflow = false;
     for (unsigned i = 0; i < count; ++i) {
-        unsigned depth = 0, node = used[i];
-        while (parent[node] != 0) {
+        unsigned depth = 0, node = used[usize(i)];
+        while (parent[usize(node)] != 0) {
             ++depth;
-            node = parent[node];
+            node = parent[usize(node)];
         }
-        lengths[used[i]] = depth;
+        lengths[usize(used[usize(i)])] = depth;
         if (depth > limit) overflow = true;
     }
     if (! overflow) return;
     for (unsigned i = 1; i < count; ++i) {
-        auto symbol = used[i];
+        auto symbol = used[usize(i)];
         auto j      = i;
-        while (j != 0 && frequencies[used[j - 1]] < frequencies[symbol]) {
-            used[j] = used[j - 1];
+        while (j != 0 && frequencies[usize(used[usize(j - 1)])] < frequencies[usize(symbol)]) {
+            used[usize(j)] = used[usize(j - 1)];
             --j;
         }
-        used[j] = symbol;
+        used[usize(j)] = symbol;
     }
     unsigned depth = 0;
     while ((1u << (depth + 1)) <= count) ++depth;
     auto shorter = (1u << (depth + 1)) - count;
-    for (unsigned i = 0; i < count; ++i) lengths[used[i]] = i < shorter ? depth : depth + 1;
+    for (unsigned i = 0; i < count; ++i)
+        lengths[usize(used[usize(i)])] = i < shorter ? depth : depth + 1;
 }
 
-void make_codes(const unsigned* lengths, unsigned size, unsigned* codes) {
-    unsigned counts[16] {}, next[16] {}, code = 0;
-    for (unsigned i = 0; i < size; ++i) ++counts[lengths[i]];
-    counts[0] = 0;
+void make_codes(slice<unsigned> lengths, unsigned size, mut_ref<unsigned[]> codes) {
+    array<unsigned, 16> counts {};
+    array<unsigned, 16> next {};
+    unsigned            code = 0;
+    for (unsigned i = 0; i < size; ++i) ++counts[usize(lengths[usize(i)])];
+    counts[usize(0)] = 0;
     for (unsigned i = 1; i <= 15; ++i) {
-        code    = (code + counts[i - 1]) << 1;
-        next[i] = code;
+        code           = (code + counts[usize(i - 1)]) << 1;
+        next[usize(i)] = code;
     }
     for (unsigned i = 0; i < size; ++i) {
-        auto     value    = next[lengths[i]]++;
+        auto     value    = next[usize(lengths[usize(i)])]++;
         unsigned reversed = 0;
-        for (unsigned bit = 0; bit < lengths[i]; ++bit) {
+        for (unsigned bit = 0; bit < lengths[usize(i)]; ++bit) {
             reversed = (reversed << 1) | (value & 1);
             value >>= 1;
         }
-        codes[i] = reversed;
+        codes[usize(i)] = reversed;
     }
 }
 
 struct RawDeflate {
-    unsigned char data[65536] {};
-    unsigned      history = 0, filled = 0;
-    Token         tokens[32768] {};
-    unsigned      token_count = 0;
-    int           heads[32768] {}, previous[65536] {};
-    unsigned      literal_freq[286] {}, distance_freq[30] {};
-    unsigned      literal_lengths[288] {}, distance_lengths[32] {}, code_lengths[19] {};
-    unsigned      literal_codes[288] {}, distance_codes[32] {}, code_codes[19] {};
-    RleCode       rle[640] {};
-    unsigned      rle_count = 0, hlit = 0, hdist = 0, hclen = 0;
-    unsigned char pending[65568] {};
-    unsigned      pending_size = 0, pending_position = 0;
-    Count         bits      = 0;
-    unsigned      bit_count = 0;
+    array<unsigned char, 65536> data {};
+    unsigned                    history = 0, filled = 0;
+    array<Token, 32768>         tokens {};
+    unsigned                    token_count = 0;
+    array<int, 32768>           heads {};
+    array<int, 65536>           previous {};
+    array<unsigned, 286>        literal_freq {};
+    array<unsigned, 30>         distance_freq {};
+    array<unsigned, 288>        literal_lengths {};
+    array<unsigned, 32>         distance_lengths {};
+    array<unsigned, 19>         code_lengths {};
+    array<unsigned, 288>        literal_codes {};
+    array<unsigned, 32>         distance_codes {};
+    array<unsigned, 19>         code_codes {};
+    array<RleCode, 640>         rle {};
+    unsigned                    rle_count = 0, hlit = 0, hdist = 0, hclen = 0;
+    array<unsigned char, 65568> pending {};
+    unsigned                    pending_size = 0, pending_position = 0;
+    Count                       bits      = 0;
+    unsigned                    bit_count = 0;
 
     void put(unsigned value, unsigned size) {
         bits |= Count(value) << bit_count;
         bit_count += size;
         while (bit_count >= 8) {
-            pending[pending_size++] = static_cast<unsigned char>(bits);
+            pending[usize(pending_size++)] = static_cast<unsigned char>(bits);
             bits >>= 8;
             bit_count -= 8;
         }
     }
     void align() {
-        if (bit_count != 0) pending[pending_size++] = static_cast<unsigned char>(bits);
+        if (bit_count != 0) pending[usize(pending_size++)] = static_cast<unsigned char>(bits);
         bits      = 0;
         bit_count = 0;
     }
-    void byte(unsigned value) { pending[pending_size++] = static_cast<unsigned char>(value); }
+    void byte(unsigned value) {
+        pending[usize(pending_size++)] = static_cast<unsigned char>(value);
+    }
     void integer(unsigned value, unsigned size, bool big = false) {
         for (unsigned i = 0; i < size; ++i) byte(value >> ((big ? size - 1 - i : i) * 8));
     }
     auto drain(Call& c) -> bool {
         while (pending_position < pending_size) {
-            if (! c.emit(pending[pending_position])) return false;
+            if (! c.emit(pending[usize(pending_position)])) return false;
             ++pending_position;
         }
         pending_position = pending_size = 0;
         return true;
     }
     auto hash(unsigned position) const -> unsigned {
-        return ((unsigned(data[position]) * 251u + data[position + 1]) * 251u +
-                data[position + 2]) &
+        return ((unsigned(data[usize(position)]) * 251u + data[usize(position + 1)]) * 251u +
+                data[usize(position + 2)]) &
                32767u;
     }
     void insert(unsigned position) {
-        auto key           = hash(position);
-        previous[position] = heads[key];
-        heads[key]         = static_cast<int>(position);
+        auto key                  = hash(position);
+        previous[usize(position)] = heads[usize(key)];
+        heads[usize(key)]         = static_cast<int>(position);
     }
     void tokenize(Compression compression) {
         for (auto& head : heads) head = -1;
@@ -498,77 +519,80 @@ struct RawDeflate {
         for (unsigned i = history; i < end;) {
             unsigned best = 0, distance = 0;
             if (i + 2 < end) {
-                auto candidate = heads[hash(i)];
+                auto candidate = heads[usize(hash(i))];
                 auto maximum   = end - i < 258 ? end - i : 258;
                 auto remaining = probes;
                 while (candidate >= 0 && i - static_cast<unsigned>(candidate) <= 32768 &&
                        remaining-- != 0) {
                     unsigned count = 0;
                     while (count < maximum &&
-                           data[static_cast<unsigned>(candidate) + count] == data[i + count])
+                           data[usize(static_cast<unsigned>(candidate) + count)] ==
+                               data[usize(i + count)])
                         ++count;
                     if (count >= 3 && count > best) {
                         best     = count;
                         distance = i - static_cast<unsigned>(candidate);
                     }
                     if (best == maximum) break;
-                    candidate = previous[candidate];
+                    candidate = previous[usize(candidate)];
                 }
             }
             if (best >= 3) {
-                tokens[token_count++] = Token { static_cast<unsigned short>(best),
-                                                static_cast<unsigned short>(distance) };
-                ++literal_freq[257 + length_symbol(best)];
-                ++distance_freq[distance_symbol(distance)];
+                tokens[usize(token_count++)] = Token { static_cast<unsigned short>(best),
+                                                       static_cast<unsigned short>(distance) };
+                ++literal_freq[usize(257 + length_symbol(best))];
+                ++distance_freq[usize(distance_symbol(distance))];
             } else {
-                best                  = 1;
-                tokens[token_count++] = Token { data[i], 0 };
-                ++literal_freq[data[i]];
+                best                         = 1;
+                tokens[usize(token_count++)] = Token { data[usize(i)], 0 };
+                ++literal_freq[usize(data[usize(i)])];
             }
             for (unsigned j = 0; j < best; ++j)
                 if (i + j + 2 < end) insert(i + j);
             i += best;
         }
-        ++literal_freq[256];
+        ++literal_freq[usize(256)];
     }
-    auto cost(const unsigned* ll, const unsigned* dd) const -> Count {
-        Count bits = ll[256];
+    auto cost(slice<unsigned> ll, slice<unsigned> dd) const -> Count {
+        Count bits = ll[usize(256)];
         for (unsigned i = 0; i < token_count; ++i) {
-            const auto& token = tokens[i];
+            const auto& token = tokens[usize(i)];
             if (token.distance == 0)
-                bits += ll[token.value];
+                bits += ll[usize(token.value)];
             else {
                 auto l = length_symbol(token.value), d = distance_symbol(token.distance);
-                bits += ll[257 + l] + length_extra[l] + dd[d] + distance_extra[d];
+                bits += ll[usize(257 + l)] + length_extra[usize(l)] + dd[usize(d)] +
+                        distance_extra[usize(d)];
             }
         }
         return bits;
     }
     void dynamic() {
-        make_lengths(literal_freq, 286, 15, literal_lengths);
-        if (distance_freq[0] == 0) {
+        make_lengths(literal_freq.as_slice(), 286, 15, literal_lengths.as_mut_slice());
+        if (distance_freq[usize(0)] == 0) {
             bool empty = true;
             for (auto f : distance_freq)
                 if (f != 0) empty = false;
-            if (empty) distance_freq[0] = 1;
+            if (empty) distance_freq[usize(0)] = 1;
         }
-        make_lengths(distance_freq, 30, 15, distance_lengths);
+        make_lengths(distance_freq.as_slice(), 30, 15, distance_lengths.as_mut_slice());
         hlit = 286;
-        while (hlit > 257 && literal_lengths[hlit - 1] == 0) --hlit;
+        while (hlit > 257 && literal_lengths[usize(hlit - 1)] == 0) --hlit;
         hdist = 30;
-        while (hdist > 1 && distance_lengths[hdist - 1] == 0) --hdist;
-        unsigned all[318] {}, frequencies[19] {};
-        for (unsigned i = 0; i < hlit; ++i) all[i] = literal_lengths[i];
-        for (unsigned i = 0; i < hdist; ++i) all[hlit + i] = distance_lengths[i];
+        while (hdist > 1 && distance_lengths[usize(hdist - 1)] == 0) --hdist;
+        array<unsigned, 318> all {};
+        array<unsigned, 19>  frequencies {};
+        for (unsigned i = 0; i < hlit; ++i) all[usize(i)] = literal_lengths[usize(i)];
+        for (unsigned i = 0; i < hdist; ++i) all[usize(hlit + i)] = distance_lengths[usize(i)];
         rle_count = 0;
         auto add  = [&](unsigned symbol, unsigned extra, unsigned size) {
-            rle[rle_count++] = RleCode { symbol, extra, size };
-            ++frequencies[symbol];
+            rle[usize(rle_count++)] = RleCode { symbol, extra, size };
+            ++frequencies[usize(symbol)];
         };
         for (unsigned i = 0; i < hlit + hdist;) {
-            auto     value = all[i];
+            auto     value = all[usize(i)];
             unsigned count = 1;
-            while (i + count < hlit + hdist && all[i + count] == value) ++count;
+            while (i + count < hlit + hdist && all[usize(i + count)] == value) ++count;
             i += count;
             if (value != 0) {
                 add(value, 0, 0);
@@ -598,30 +622,30 @@ struct RawDeflate {
             if (f != 0) ++used;
         if (used == 1)
             for (unsigned i = 0; i < 19; ++i)
-                if (frequencies[i] == 0) {
-                    frequencies[i] = 1;
+                if (frequencies[usize(i)] == 0) {
+                    frequencies[usize(i)] = 1;
                     break;
                 }
-        make_lengths(frequencies, 19, 7, code_lengths);
+        make_lengths(frequencies.as_slice(), 19, 7, code_lengths.as_mut_slice());
         hclen = 19;
-        while (hclen > 4 && code_lengths[code_order[hclen - 1]] == 0) --hclen;
+        while (hclen > 4 && code_lengths[usize(code_order[usize(hclen - 1)])] == 0) --hclen;
     }
     void write_tokens() {
-        make_codes(literal_lengths, 288, literal_codes);
-        make_codes(distance_lengths, 32, distance_codes);
+        make_codes(literal_lengths.as_slice(), 288, literal_codes.as_mut_slice());
+        make_codes(distance_lengths.as_slice(), 32, distance_codes.as_mut_slice());
         for (unsigned i = 0; i < token_count; ++i) {
-            auto token = tokens[i];
+            auto token = tokens[usize(i)];
             if (token.distance == 0)
-                put(literal_codes[token.value], literal_lengths[token.value]);
+                put(literal_codes[usize(token.value)], literal_lengths[usize(token.value)]);
             else {
                 auto l = length_symbol(token.value), d = distance_symbol(token.distance);
-                put(literal_codes[257 + l], literal_lengths[257 + l]);
-                put(token.value - length_base[l], length_extra[l]);
-                put(distance_codes[d], distance_lengths[d]);
-                put(token.distance - distance_base[d], distance_extra[d]);
+                put(literal_codes[usize(257 + l)], literal_lengths[usize(257 + l)]);
+                put(token.value - length_base[usize(l)], length_extra[usize(l)]);
+                put(distance_codes[usize(d)], distance_lengths[usize(d)]);
+                put(token.distance - distance_base[usize(d)], distance_extra[usize(d)]);
             }
         }
-        put(literal_codes[256], literal_lengths[256]);
+        put(literal_codes[usize(256)], literal_lengths[usize(256)]);
     }
     void block(Compression compression, bool final) {
         unsigned method  = 0;
@@ -629,13 +653,15 @@ struct RawDeflate {
         if (compression != Compression::None) {
             tokenize(compression);
             for (unsigned i = 0; i < 288; ++i)
-                literal_lengths[i] = i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8;
+                literal_lengths[usize(i)] = i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8;
             for (auto& value : distance_lengths) value = 5;
-            auto fixed_cost = Count(3) + cost(literal_lengths, distance_lengths);
+            auto fixed_cost =
+                Count(3) + cost(literal_lengths.as_slice(), distance_lengths.as_slice());
             dynamic();
-            auto dynamic_cost = Count(3 + 14 + 3 * hclen) + cost(literal_lengths, distance_lengths);
+            auto dynamic_cost = Count(3 + 14 + 3 * hclen) +
+                                cost(literal_lengths.as_slice(), distance_lengths.as_slice());
             for (unsigned i = 0; i < rle_count; ++i)
-                dynamic_cost += code_lengths[rle[i].symbol] + rle[i].size;
+                dynamic_cost += code_lengths[usize(rle[usize(i)].symbol)] + rle[usize(i)].size;
             method = fixed_cost < stored_cost ? 1 : 0;
             if (dynamic_cost < (method == 1 ? fixed_cost : stored_cost)) method = 2;
         }
@@ -644,23 +670,24 @@ struct RawDeflate {
             align();
             integer(filled, 2);
             integer(filled ^ 65535u, 2);
-            for (unsigned i = 0; i < filled; ++i) byte(data[history + i]);
+            for (unsigned i = 0; i < filled; ++i) byte(data[usize(history + i)]);
         } else {
             if (method == 1) {
                 for (unsigned i = 0; i < 288; ++i)
-                    literal_lengths[i] = i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8;
+                    literal_lengths[usize(i)] = i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8;
                 for (auto& value : distance_lengths) value = 5;
             } else {
-                literal_lengths[286] = literal_lengths[287] = 0;
-                distance_lengths[30] = distance_lengths[31] = 0;
+                literal_lengths[usize(286)] = literal_lengths[usize(287)] = 0;
+                distance_lengths[usize(30)] = distance_lengths[usize(31)] = 0;
                 put(hlit - 257, 5);
                 put(hdist - 1, 5);
                 put(hclen - 4, 4);
-                for (unsigned i = 0; i < hclen; ++i) put(code_lengths[code_order[i]], 3);
-                make_codes(code_lengths, 19, code_codes);
+                for (unsigned i = 0; i < hclen; ++i)
+                    put(code_lengths[usize(code_order[usize(i)])], 3);
+                make_codes(code_lengths.as_slice(), 19, code_codes.as_mut_slice());
                 for (unsigned i = 0; i < rle_count; ++i) {
-                    auto value = rle[i];
-                    put(code_codes[value.symbol], code_lengths[value.symbol]);
+                    auto value = rle[usize(i)];
+                    put(code_codes[usize(value.symbol)], code_lengths[usize(value.symbol)]);
                     put(value.extra, value.size);
                 }
             }
@@ -668,7 +695,7 @@ struct RawDeflate {
         }
         auto end  = history + filled;
         auto keep = end < 32768 ? end : 32768;
-        for (unsigned i = 0; i < keep; ++i) data[i] = data[end - keep + i];
+        for (unsigned i = 0; i < keep; ++i) data[usize(i)] = data[usize(end - keep + i)];
         history = keep;
         filled  = 0;
         if (final) align();
@@ -715,12 +742,12 @@ struct DecoderState {
     State               state = State::Header;
     licrypto::Crc32Ieee crc, header_crc;
     licrypto::Adler32   adler;
-    Count         total_in = 0, total_out = 0, header_bytes = 0, members = 0, member_output = 0;
-    unsigned char fields[10] {};
-    unsigned      field_size = 0, extra = 0, flags = 0;
-    GzipHeader    gzip_header;
-    bool          has_header = false, failed = false, final_input = false;
-    Size          remaining = 0;
+    Count total_in = 0, total_out = 0, header_bytes = 0, members = 0, member_output = 0;
+    array<unsigned char, 10> fields {};
+    unsigned                 field_size = 0, extra = 0, flags = 0;
+    GzipHeader               gzip_header;
+    bool                     has_header = false, failed = false, final_input = false;
+    Size                     remaining = 0;
     explicit DecoderState(Format f, DecodeOptions o): format(f), options(o) {
         raw.window_limit = 1u << o.max_window_bits;
         if (f == Format::Deflate) state = State::Body;
@@ -761,9 +788,9 @@ struct DecoderState {
                 if (format == Format::Zlib) {
                     while (field_size < 2) {
                         if (! c.byte(value)) return Run::Input;
-                        fields[field_size++] = static_cast<unsigned char>(value);
+                        fields[usize(field_size++)] = static_cast<unsigned char>(value);
                     }
-                    auto cmf = fields[0], flg = fields[1];
+                    auto cmf = fields[usize(0)], flg = fields[usize(1)];
                     if ((cmf & 15) != 8 || (cmf >> 4) > 7 ||
                         ((unsigned(cmf) * 256 + flg) % 31) != 0) {
                         c.fail(Error::InvalidData());
@@ -783,18 +810,19 @@ struct DecoderState {
                     }
                     while (field_size < 10) {
                         if (! header_byte(c, value)) return Run::Input;
-                        fields[field_size++] = static_cast<unsigned char>(value);
+                        fields[usize(field_size++)] = static_cast<unsigned char>(value);
                     }
-                    if (fields[0] != 31 || fields[1] != 139 || fields[2] != 8 ||
-                        (fields[3] & 224) != 0) {
+                    if (fields[usize(0)] != 31 || fields[usize(1)] != 139 ||
+                        fields[usize(2)] != 8 || (fields[usize(3)] & 224) != 0) {
                         c.fail(Error::InvalidData());
                         return Run::Error;
                     }
                     ++members;
-                    flags          = fields[3];
+                    flags          = fields[usize(3)];
                     unsigned mtime = 0;
-                    for (unsigned i = 0; i < 4; ++i) mtime |= unsigned(fields[4 + i]) << (i * 8);
-                    gzip_header = GzipHeader { u32(mtime), u8(fields[9]), u8(flags) };
+                    for (unsigned i = 0; i < 4; ++i)
+                        mtime |= unsigned(fields[usize(4 + i)]) << (i * 8);
+                    gzip_header = GzipHeader { u32(mtime), u8(fields[usize(9)]), u8(flags) };
                     has_header  = true;
                     field_size  = 0;
                     if ((flags & 4) != 0)
@@ -806,9 +834,9 @@ struct DecoderState {
             case State::GzipExtraLength:
                 while (field_size < 2) {
                     if (! header_byte(c, value)) return Run::Input;
-                    fields[field_size++] = static_cast<unsigned char>(value);
+                    fields[usize(field_size++)] = static_cast<unsigned char>(value);
                 }
-                extra = unsigned(fields[0]) | (unsigned(fields[1]) << 8);
+                extra = unsigned(fields[usize(0)]) | (unsigned(fields[usize(1)]) << 8);
                 state = State::GzipExtra;
                 break;
             case State::GzipExtra:
@@ -833,10 +861,10 @@ struct DecoderState {
             case State::GzipCrc:
                 while (field_size < 2) {
                     if (! header_byte(c, value, false)) return Run::Input;
-                    fields[field_size++] = static_cast<unsigned char>(value);
+                    fields[usize(field_size++)] = static_cast<unsigned char>(value);
                 }
                 if ((header_crc.value().to_primitive() & 65535u) !=
-                    (unsigned(fields[0]) | (unsigned(fields[1]) << 8))) {
+                    (unsigned(fields[usize(0)]) | (unsigned(fields[usize(1)]) << 8))) {
                     c.fail(Error::ChecksumMismatch());
                     return Run::Error;
                 }
@@ -846,18 +874,16 @@ struct DecoderState {
             case State::Dictionary:
                 while (field_size < 4) {
                     if (! c.byte(value)) return Run::Input;
-                    fields[field_size++] = static_cast<unsigned char>(value);
+                    fields[usize(field_size++)] = static_cast<unsigned char>(value);
                 }
                 value = 0;
-                for (unsigned i = 0; i < 4; ++i) value = (value << 8) | fields[i];
+                for (unsigned i = 0; i < 4; ++i) value = (value << 8) | fields[usize(i)];
                 c.fail(Error::DictionaryRequired(u32(value)));
                 return Run::Error;
             case State::Body: {
                 auto before = c.written;
                 auto status = raw.run(c);
-                auto bytes  = slice<u8>::from_raw_parts(
-                    reinterpret_cast<const rstd::byte*>(c.output + before),
-                    usize(c.written - before));
+                auto bytes  = c.output.as_ref().subslice(usize(before), usize(c.written - before));
                 crc.update(bytes);
                 adler.update(bytes);
                 member_output += c.written - before;
@@ -873,13 +899,13 @@ struct DecoderState {
                 auto required = format == Format::Zlib ? 4u : 8u;
                 while (field_size < required) {
                     if (! c.byte(value)) return Run::Input;
-                    fields[field_size++] = static_cast<unsigned char>(value);
+                    fields[usize(field_size++)] = static_cast<unsigned char>(value);
                 }
                 unsigned check = 0;
                 if (format == Format::Zlib)
-                    for (unsigned i = 0; i < 4; ++i) check = (check << 8) | fields[i];
+                    for (unsigned i = 0; i < 4; ++i) check = (check << 8) | fields[usize(i)];
                 else
-                    for (unsigned i = 0; i < 4; ++i) check |= unsigned(fields[i]) << (i * 8);
+                    for (unsigned i = 0; i < 4; ++i) check |= unsigned(fields[usize(i)]) << (i * 8);
                 if (check != (format == Format::Zlib ? adler.value().to_primitive()
                                                      : crc.value().to_primitive())) {
                     c.fail(Error::ChecksumMismatch());
@@ -887,7 +913,8 @@ struct DecoderState {
                 }
                 if (required == 8) {
                     unsigned size = 0;
-                    for (unsigned i = 0; i < 4; ++i) size |= unsigned(fields[4 + i]) << (i * 8);
+                    for (unsigned i = 0; i < 4; ++i)
+                        size |= unsigned(fields[usize(4 + i)]) << (i * 8);
                     if (size != static_cast<unsigned>(member_output)) {
                         c.fail(Error::ChecksumMismatch());
                         return Run::Error;
@@ -896,7 +923,7 @@ struct DecoderState {
                 state = format == Format::MultiGzip ? State::Between : State::Done;
             } break;
             case State::Between:
-                if (c.consumed == c.input_size) return Run::Input;
+                if (c.consumed == c.input.len().to_primitive()) return Run::Input;
                 raw.reset(1u << options.max_window_bits);
                 crc.reset();
                 adler.reset();
@@ -929,47 +956,52 @@ auto make_decoder(Format format, DecodeOptions options) -> CodecResult<DecoderSt
 }
 void destroy_encoder(EncoderState* state) noexcept {
     if (state) {
-        auto box = Box<EncoderState>::from_raw(rstd::mut_ptr<EncoderState>::from_raw_parts(state));
+        [[unsafe]] {
+            auto box =
+                Box<EncoderState>::from_raw(rstd::mut_ptr<EncoderState>::from_raw_parts(state));
+        }
     }
 }
 void destroy_decoder(DecoderState* state) noexcept {
     if (state) {
-        auto box = Box<DecoderState>::from_raw(rstd::mut_ptr<DecoderState>::from_raw_parts(state));
+        [[unsafe]] {
+            auto box =
+                Box<DecoderState>::from_raw(rstd::mut_ptr<DecoderState>::from_raw_parts(state));
+        }
     }
 }
 auto encoder_total_in(const EncoderState* state) noexcept -> u64 {
-    return u64(state ? state->total_in : 0);
+    [[unsafe]] { return u64(state ? state->total_in : 0); }
 }
 auto encoder_total_out(const EncoderState* state) noexcept -> u64 {
-    return u64(state ? state->total_out : 0);
+    [[unsafe]] { return u64(state ? state->total_out : 0); }
 }
 auto decoder_total_in(const DecoderState* state) noexcept -> u64 {
-    return u64(state ? state->total_in : 0);
+    [[unsafe]] { return u64(state ? state->total_in : 0); }
 }
 auto decoder_total_out(const DecoderState* state) noexcept -> u64 {
-    return u64(state ? state->total_out : 0);
+    [[unsafe]] { return u64(state ? state->total_out : 0); }
 }
 auto decoder_header(const DecoderState* state) noexcept -> Option<GzipHeader> {
-    return state && state->has_header ? Some(GzipHeader(state->gzip_header)) : None();
+    [[unsafe]] {
+        return state && state->has_header ? Some(GzipHeader(state->gzip_header)) : None();
+    }
 }
 
-auto encode(EncoderState* s, slice<u8> input, mut_ref<u8[]> output, EncodeAction action)
+auto encode(EncoderState* state, slice<u8> input, mut_ref<u8[]> output, EncodeAction action)
     -> CodecResult<Progress> {
-    if (! s || s->failed || s->done || static_cast<unsigned>(action) > 2 ||
+    if (! state) return Err(Error::InvalidState());
+    mut_ref<EncoderState> s;
+    [[unsafe]] { s = mut_ref<EncoderState>::from_raw_parts(state); }
+    if (s->failed || s->done || static_cast<unsigned>(action) > 2 ||
         (s->final_input &&
          (action != EncodeAction::Finish || input.len().to_primitive() != s->remaining)) ||
         (s->flushing && action != EncodeAction::SyncFlush))
         return Err(Error::InvalidState());
     if (action == EncodeAction::Finish) s->final_input = true;
-    Call c { reinterpret_cast<const unsigned char*>(input.as_raw_ptr()),
-             input.len().to_primitive(),
-             reinterpret_cast<unsigned char*>(output.as_raw_ptr()),
-             output.len().to_primitive(),
-             s->total_in,
-             s->total_out,
-             s->options.max_output_bytes.to_primitive() };
+    Call c { input, output, s->total_in, s->total_out, s->options.max_output_bytes.to_primitive() };
     auto result = [&](StreamStatus status) -> CodecResult<Progress> {
-        s->remaining = c.input_size - c.consumed;
+        s->remaining = c.input.len().to_primitive() - c.consumed;
         if (c.failed) {
             s->failed = true;
             return Err(rstd::move(c.error).at(u64(c.total_in), u64(c.total_out)));
@@ -1008,22 +1040,22 @@ auto encode(EncoderState* s, slice<u8> input, mut_ref<u8[]> output, EncodeAction
         }
         auto before    = c.consumed;
         auto room      = 32768u - s->raw.filled;
-        auto available = c.input_size - c.consumed;
+        auto available = c.input.len().to_primitive() - c.consumed;
         auto count     = available < room ? static_cast<unsigned>(available) : room;
         if (Count(count) > ~Count(0) - s->total_in) {
             c.fail(Error::LimitExceeded());
             return result(StreamStatus::Progress);
         }
         for (unsigned i = 0; i < count; ++i)
-            s->raw.data[s->raw.history + s->raw.filled + i] = c.input[c.consumed + i];
-        auto accepted = slice<u8>::from_raw_parts(
-            reinterpret_cast<const rstd::byte*>(c.input + before), usize(count));
+            s->raw.data[usize(s->raw.history + s->raw.filled + i)] =
+                c.input[usize(c.consumed + i)].to_primitive();
+        auto accepted = c.input.subslice(usize(before), usize(count));
         s->crc.update(accepted);
         s->adler.update(accepted);
         s->raw.filled += count;
         c.consumed += count;
         s->total_in += count;
-        bool exhausted = c.consumed == c.input_size;
+        bool exhausted = c.consumed == c.input.len().to_primitive();
         if (s->raw.filled == 32768 || (exhausted && action != EncodeAction::Continue)) {
             bool final = exhausted && action == EncodeAction::Finish;
             if (s->raw.filled != 0 || final) s->raw.block(s->options.compression, final);
@@ -1046,22 +1078,20 @@ auto encode(EncoderState* s, slice<u8> input, mut_ref<u8[]> output, EncodeAction
     }
 }
 
-auto decode(DecoderState* s, slice<u8> input, mut_ref<u8[]> output, InputEnd end)
+auto decode(DecoderState* state, slice<u8> input, mut_ref<u8[]> output, InputEnd end)
     -> CodecResult<Progress> {
-    if (! s || s->failed || s->state == DecoderState::State::Done ||
-        static_cast<unsigned>(end) > 1 ||
+    if (! state) return Err(Error::InvalidState());
+    mut_ref<DecoderState> s;
+    [[unsafe]] { s = mut_ref<DecoderState>::from_raw_parts(state); }
+    if (s->failed || s->state == DecoderState::State::Done || static_cast<unsigned>(end) > 1 ||
         (s->final_input && (end != InputEnd::End || input.len().to_primitive() != s->remaining)))
         return Err(Error::InvalidState());
     if (end == InputEnd::End) s->final_input = true;
-    Call c { reinterpret_cast<const unsigned char*>(input.as_raw_ptr()),
-             input.len().to_primitive(),
-             reinterpret_cast<unsigned char*>(output.as_raw_ptr()),
-             output.len().to_primitive(),
-             s->total_in,
-             s->total_out,
-             s->options.limits.max_output_bytes.to_primitive() };
+    Call c {
+        input, output, s->total_in, s->total_out, s->options.limits.max_output_bytes.to_primitive()
+    };
     auto status  = s->run(c);
-    s->remaining = c.input_size - c.consumed;
+    s->remaining = c.input.len().to_primitive() - c.consumed;
     if (! c.failed && status == Run::Input && end == InputEnd::End) {
         if (s->state == DecoderState::State::Between) {
             s->state = DecoderState::State::Done;

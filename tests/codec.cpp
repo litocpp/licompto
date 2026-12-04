@@ -93,11 +93,10 @@ void chunks(usize chunk, usize capacity) {
         ASSERT_TRUE(call < 1000000);
         auto remaining = input.len() - position;
         auto count     = remaining < chunk ? remaining : chunk;
-        auto step      = encoder.process(
-            slice<u8>::from_raw_parts(input.as_slice().as_raw_ptr() + position.to_primitive(),
-                                      count),
-            mut_ref<u8[]>::from_raw_parts(buffer.as_mut_slice().as_raw_ptr(), capacity),
-            count == remaining ? licompto::EncodeAction::Finish : licompto::EncodeAction::Continue);
+        auto step      = encoder.process(input.as_slice().subslice(position, count),
+                                         buffer.as_mut_slice().subslice(usize(), capacity),
+                                         count == remaining ? licompto::EncodeAction::Finish
+                                                            : licompto::EncodeAction::Continue);
         ASSERT_TRUE(step.is_ok());
         auto p = step.unwrap();
         ASSERT_TRUE(p.consumed <= count && p.written <= capacity);
@@ -113,11 +112,10 @@ void chunks(usize chunk, usize capacity) {
         ASSERT_TRUE(call < 1000000);
         auto remaining = compressed.len() - position;
         auto count     = remaining < chunk ? remaining : chunk;
-        auto step      = decoder.process(
-            slice<u8>::from_raw_parts(compressed.as_slice().as_raw_ptr() + position.to_primitive(),
-                                      count),
-            mut_ref<u8[]>::from_raw_parts(buffer.as_mut_slice().as_raw_ptr(), capacity),
-            count == remaining ? licompto::InputEnd::End : licompto::InputEnd::More);
+        auto step      = decoder.process(compressed.as_slice().subslice(position, count),
+                                         buffer.as_mut_slice().subslice(usize(), capacity),
+                                         count == remaining ? licompto::InputEnd::End
+                                                            : licompto::InputEnd::More);
         ASSERT_TRUE(step.is_ok());
         auto p = step.unwrap();
         ASSERT_TRUE(p.consumed <= count && p.written <= capacity);
@@ -147,9 +145,8 @@ TEST(Deflate, InvalidTruncatedAndLimits) {
     auto bad_length = licompto::decompress<licompto::DeflateDecoder>("\x01\x01\x00\x00\x00"_bytes,
                                                                      { { u64(100) } });
     ASSERT_TRUE(bad_length.is_err());
-    auto compressed = licompto::compress<licompto::DeflateEncoder>("123456789"_bytes).unwrap();
-    auto short_input =
-        slice<u8>::from_raw_parts(compressed.as_slice().as_raw_ptr(), compressed.len() - usize(1));
+    auto compressed  = licompto::compress<licompto::DeflateEncoder>("123456789"_bytes).unwrap();
+    auto short_input = compressed.as_slice().subslice(usize(), compressed.len() - usize(1));
     auto truncated = licompto::decompress<licompto::DeflateDecoder>(short_input, { { u64(100) } });
     ASSERT_TRUE(truncated.is_err());
     EXPECT_TRUE(truncated.unwrap_err().is_UnexpectedEof());
@@ -211,9 +208,7 @@ TEST(Deflate, ZeroOutputAndMoveState) {
     EXPECT_EQ(blocked.status, licompto::StreamStatus::NeedOutput);
     auto state = rstd::move(decoder);
     EXPECT_TRUE(decoder.process({}, {}).is_err());
-    auto input =
-        slice<u8>::from_raw_parts(encoded.as_slice().as_raw_ptr() + blocked.consumed.to_primitive(),
-                                  encoded.len() - blocked.consumed);
+    auto input = encoded.as_slice().subslice(blocked.consumed, encoded.len() - blocked.consumed);
     array<u8, 3> output;
     auto complete = state.process(input, output.as_mut_slice(), licompto::InputEnd::End).unwrap();
     EXPECT_EQ(complete.status, licompto::StreamStatus::StreamEnd);

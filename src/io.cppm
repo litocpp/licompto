@@ -41,9 +41,8 @@ public:
                 }
                 eof_ = length_ == usize();
             }
-            auto input = slice<u8>::from_raw_parts(
-                buffer_.as_slice().as_raw_ptr() + position_.to_primitive(), length_ - position_);
-            auto step = decoder_.process(input, output, eof_ ? InputEnd::End : InputEnd::More);
+            auto input = buffer_.as_slice().subslice(position_, length_ - position_);
+            auto step  = decoder_.process(input, output, eof_ ? InputEnd::End : InputEnd::More);
             if (step.is_err()) {
                 failed_ = true;
                 return Err(step.unwrap_err());
@@ -132,8 +131,7 @@ class Writer {
                     { n == usize() ? rstd::io::ErrorKind::WriteZero
                                    : rstd::io::ErrorKind::InvalidData })));
             }
-            bytes =
-                slice<u8>::from_raw_parts(bytes.as_raw_ptr() + n.to_primitive(), bytes.len() - n);
+            bytes = bytes.subslice(n, bytes.len() - n);
         }
         return Ok(empty {});
     }
@@ -151,8 +149,7 @@ class Writer {
             auto sent = send(slice<u8>::from_raw_parts(bytes.as_slice().as_raw_ptr(), p.written));
             if (sent.is_err()) return Err(sent.unwrap_err());
             accepted += p.consumed;
-            input = slice<u8>::from_raw_parts(input.as_raw_ptr() + p.consumed.to_primitive(),
-                                              input.len() - p.consumed);
+            input = input.subslice(p.consumed, input.len() - p.consumed);
             if (p.status == StreamStatus::StreamEnd) {
                 done_ = true;
                 return Ok(accepted);

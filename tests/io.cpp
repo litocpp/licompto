@@ -21,9 +21,9 @@ TEST(CodecIo, FinishAndRead) {
 }
 
 struct ShortSink {
-    Vec<u8>* bytes;
-    usize    stop { 1000000 };
-    bool     zero = false;
+    mut_ref<Vec<u8>> bytes;
+    usize            stop { 1000000 };
+    bool             zero = false;
 };
 namespace rstd
 {
@@ -45,7 +45,8 @@ struct Impl<io::Write, ShortSink> : ImplBase<ShortSink> {
 
 TEST(CodecIo, SyncFlushAndShortWrites) {
     Vec<u8> bytes;
-    auto writer = licompto::Writer(licompto::DeflateEncoder::make().unwrap(), ShortSink { &bytes });
+    auto    writer = licompto::Writer(licompto::DeflateEncoder::make().unwrap(),
+                                      ShortSink { mut_ref<Vec<u8>>::from_ref(bytes) });
     writer.write_all("hello"_bytes).unwrap();
     writer.flush().unwrap();
     auto           decoder = licompto::DeflateDecoder::make({ { u64(100) } }).unwrap();
@@ -62,9 +63,9 @@ TEST(CodecIo, SyncFlushAndShortWrites) {
 
 TEST(CodecIo, ZeroWritesAndFailuresStayFailed) {
     Vec<u8> bytes;
-    auto    writer =
-        licompto::Writer(licompto::GzipEncoder::make().unwrap(), ShortSink { &bytes, usize(5) });
-    auto failed = writer.write_all("hello"_bytes);
+    auto    writer = licompto::Writer(licompto::GzipEncoder::make().unwrap(),
+                                      ShortSink { mut_ref<Vec<u8>>::from_ref(bytes), usize(5) });
+    auto    failed = writer.write_all("hello"_bytes);
     ASSERT_TRUE(failed.is_err());
     const auto& error = failed.unwrap_err();
     ASSERT_TRUE(error.is_Io());
@@ -76,8 +77,9 @@ TEST(CodecIo, ZeroWritesAndFailuresStayFailed) {
     auto before = bytes.len();
     EXPECT_TRUE(writer.finish().is_err());
     EXPECT_EQ(bytes.len(), before);
-    auto zero    = licompto::Writer(licompto::GzipEncoder::make().unwrap(),
-                                    ShortSink { &bytes, usize(1000), true });
+    auto zero =
+        licompto::Writer(licompto::GzipEncoder::make().unwrap(),
+                         ShortSink { mut_ref<Vec<u8>>::from_ref(bytes), usize(1000), true });
     auto stopped = zero.write("hello"_bytes);
     ASSERT_TRUE(stopped.is_err());
     ASSERT_TRUE(stopped.unwrap_err().is_Io());

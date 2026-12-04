@@ -14,6 +14,7 @@ name = "licompto-tests"
 sources = ["tests/main.cpp", "tests/codec.cpp", "tests/io.cpp"]
 
 [profile.base]
+safety = true
 exceptions = false
 rtti = false
 

@@ -9,10 +9,10 @@ template<unsigned MaxBits>
 class CanonicalHuffmanLayout {
     static_assert(MaxBits > 0 && MaxBits <= 16);
 
-    unsigned first_code_[MaxBits + 1] {};
-    unsigned first_symbol_[MaxBits + 2] {};
-    unsigned max_length_ = 0;
-    bool     complete_   = false;
+    array<unsigned, MaxBits + 1> first_code_ {};
+    array<unsigned, MaxBits + 2> first_symbol_ {};
+    unsigned                     max_length_ = 0;
+    bool                         complete_   = false;
 
 public:
     static auto from_counts(slice<unsigned> counts) noexcept
@@ -24,8 +24,8 @@ public:
             code <<= 1;
             const auto count = usize(length) <= counts.len() ? counts[usize(length - 1)] : 0u;
             if (count > (1u << length) - code) return Err(Error::InvalidData());
-            result.first_code_[length]       = code;
-            result.first_symbol_[length + 1] = result.first_symbol_[length] + count;
+            result.first_code_[usize(length)]       = code;
+            result.first_symbol_[usize(length + 1)] = result.first_symbol_[usize(length)] + count;
             if (count != 0) result.max_length_ = length;
             code += count;
         }
@@ -46,23 +46,24 @@ public:
 
     template<typename Store>
     void write_symbols(slice<unsigned> lengths, Store write) const noexcept {
-        unsigned next[MaxBits + 1];
-        for (unsigned length = 1; length <= MaxBits; ++length) next[length] = first_symbol_[length];
+        array<unsigned, MaxBits + 1> next;
+        for (unsigned length = 1; length <= MaxBits; ++length)
+            next[usize(length)] = first_symbol_[usize(length)];
         for (usize index {}; index < lengths.len(); ++index) {
             const auto length = lengths[index];
-            if (length != 0) write(next[length]++, index);
+            if (length != 0) write(next[usize(length)]++, index);
         }
     }
 
     auto max_length() const noexcept -> unsigned { return max_length_; }
-    auto symbol_count() const noexcept -> unsigned { return first_symbol_[MaxBits + 1]; }
+    auto symbol_count() const noexcept -> unsigned { return first_symbol_[usize(MaxBits + 1)]; }
     auto complete() const noexcept -> bool { return complete_; }
 
     auto lookup(unsigned length, unsigned code) const noexcept -> Option<usize> {
-        if (length == 0 || length > max_length_ || code < first_code_[length]) return None();
-        const auto offset = code - first_code_[length];
-        const auto start  = first_symbol_[length];
-        if (offset >= first_symbol_[length + 1] - start) return None();
+        if (length == 0 || length > max_length_ || code < first_code_[usize(length)]) return None();
+        const auto offset = code - first_code_[usize(length)];
+        const auto start  = first_symbol_[usize(length)];
+        if (offset >= first_symbol_[usize(length + 1)] - start) return None();
         return Some(usize(start + offset));
     }
 };
@@ -75,7 +76,7 @@ class CanonicalHuffman {
     static_assert(Capacity > 0);
 
     CanonicalHuffmanLayout<MaxBits> layout_;
-    unsigned                        symbols_[Capacity] {};
+    array<unsigned, Capacity>       symbols_ {};
 
 public:
     // A zero length leaves the indexed symbol unassigned.
@@ -87,7 +88,7 @@ public:
         CanonicalHuffman result;
         result.layout_ = layout.unwrap();
         result.layout_.write_symbols(lengths, [&result](unsigned offset, usize index) {
-            result.symbols_[offset] = static_cast<unsigned>(index.to_primitive());
+            result.symbols_[usize(offset)] = static_cast<unsigned>(index.to_primitive());
         });
         return Ok(rstd::move(result));
     }
@@ -102,7 +103,7 @@ public:
         if (symbols.len() != usize(result.symbol_count()) || symbols.len() > usize(Capacity))
             return Err(Error::InvalidData());
         for (usize index {}; index < symbols.len(); ++index)
-            result.symbols_[index.to_primitive()] = symbols[index];
+            result.symbols_[index] = symbols[index];
         return Ok(rstd::move(result));
     }
 
@@ -114,7 +115,7 @@ public:
     auto lookup(unsigned length, unsigned code) const noexcept -> Option<u32> {
         auto index = layout_.lookup(length, code);
         if (index.is_none()) return None();
-        return Some(u32(symbols_[index->to_primitive()]));
+        return Some(u32(symbols_[*index]));
     }
 };
 
