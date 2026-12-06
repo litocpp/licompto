@@ -954,6 +954,9 @@ auto make_decoder(Format format, DecodeOptions options) -> CodecResult<DecoderSt
     if (state.is_err()) return Err(Error::Allocation());
     return Ok(rstd::move(state.unwrap_unchecked()).into_raw().as_raw_ptr());
 }
+auto decoder_workspace_bytes() noexcept -> usize {
+    return usize(sizeof(DecoderState));
+}
 void destroy_encoder(EncoderState* state) noexcept {
     if (state) {
         [[unsafe]] {

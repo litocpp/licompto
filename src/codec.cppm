@@ -9,6 +9,7 @@ struct EncoderState;
 struct DecoderState;
 auto make_encoder(Format, EncodeOptions) -> CodecResult<EncoderState*>;
 auto make_decoder(Format, DecodeOptions) -> CodecResult<DecoderState*>;
+auto decoder_workspace_bytes() noexcept -> usize;
 void destroy_encoder(EncoderState*) noexcept;
 void destroy_decoder(DecoderState*) noexcept;
 auto encode(EncoderState*, slice<u8>, mut_ref<u8[]>, EncodeAction) -> CodecResult<Progress>;
@@ -71,6 +72,8 @@ public:
         return *this;
     }
     ~Decoder() { destroy_decoder(state_); }
+    // Bytes used by the fixed decoder state allocation.
+    static auto workspace_bytes() noexcept -> usize { return decoder_workspace_bytes(); }
     static auto make(DecodeOptions options) -> CodecResult<Decoder> {
         auto result = make_decoder(F, options);
         if (result.is_err()) return Err(result.unwrap_err());
