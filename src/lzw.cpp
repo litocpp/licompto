@@ -3,6 +3,7 @@ import :lzw;
 import :types;
 
 using namespace rstd::prelude;
+using rstd::alloc::SharedAllocator;
 
 namespace licompto
 {
@@ -116,7 +117,7 @@ struct LzwState {
     }
 };
 
-LzwDecoder::LzwDecoder(Box<LzwState> state) noexcept: state_(Some(rstd::move(state))) {
+LzwDecoder::LzwDecoder(StateBox state) noexcept: state_(Some(rstd::move(state))) {
 }
 
 LzwDecoder::LzwDecoder(LzwDecoder&& other) noexcept: state_(other.state_.take()) {
@@ -129,11 +130,11 @@ auto LzwDecoder::operator=(LzwDecoder&& other) noexcept -> LzwDecoder& {
 
 LzwDecoder::~LzwDecoder() = default;
 
-auto LzwDecoder::make(u8 min_code_size, u64 max_output_bytes, usize max_working_bytes)
+auto LzwDecoder::make(u8 min_code_size, u64 max_output_bytes, usize max_working_bytes, SharedAllocator allocator)
     -> CodecResult<LzwDecoder> {
     if (min_code_size < u8(2) || min_code_size > u8(8)) return Err(Error::InvalidOptions());
     if (max_working_bytes < usize(sizeof(LzwState))) return Err(Error::LimitExceeded());
-    auto boxed = Box<LzwState>::try_make(min_code_size.to_primitive(), max_output_bytes);
+    auto boxed = StateBox::try_make_in(rstd::move(allocator), min_code_size.to_primitive(), max_output_bytes);
     if (boxed.is_err()) return Err(Error::Allocation());
     return Ok(LzwDecoder(boxed.unwrap()));
 }

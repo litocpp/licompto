@@ -136,3 +136,30 @@ TEST(Lzw, ReportsTruncationInvalidCodeAndLimits) {
     ASSERT_TRUE(exceeded.is_err());
     EXPECT_TRUE(exceeded.unwrap_err().is_LimitExceeded());
 }
+
+TEST(Lzw, ChargesAndReleasesStateThroughTheSuppliedAllocator) {
+    using rstd::alloc::BudgetAllocator;
+    using rstd::alloc::SharedAllocator;
+    auto small = BudgetAllocator<>::try_make(usize(1)).unwrap();
+    auto refused =
+        licompto::LzwDecoder::make(u8(2), u64(1), working_limit, SharedAllocator::make(small.clone()));
+    ASSERT_TRUE(refused.is_err());
+    EXPECT_TRUE(refused.unwrap_err().is_Allocation());
+    EXPECT_EQ(small.statistics().live_bytes, usize());
+
+    auto budget = BudgetAllocator<>::try_make(working_limit).unwrap();
+    {
+        auto original =
+            licompto::LzwDecoder::make(u8(2), u64(1), working_limit, SharedAllocator::make(budget.clone()))
+                .unwrap();
+        const auto live = budget.statistics().live_bytes;
+        ASSERT_TRUE(live > usize());
+        auto moved = rstd::move(original);
+        EXPECT_EQ(budget.statistics().live_bytes, live);
+        array<u8, 1> output {};
+        auto result = moved.process("\x44\x01"_bytes, output.as_mut_slice(), licompto::InputEnd::End);
+        ASSERT_TRUE(result.is_ok());
+        EXPECT_TRUE(result.unwrap().status == licompto::StreamStatus::StreamEnd);
+    }
+    EXPECT_EQ(budget.statistics().live_bytes, usize());
+}
