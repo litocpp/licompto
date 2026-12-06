@@ -945,14 +945,17 @@ auto make_encoder(Format format, EncodeOptions options) -> CodecResult<EncoderSt
     if (state.is_err()) return Err(Error::Allocation());
     return Ok(rstd::move(state.unwrap_unchecked()).into_raw().as_raw_ptr());
 }
-auto make_decoder(Format format, DecodeOptions options) -> CodecResult<DecoderState*> {
+auto make_decoder(Format format, DecodeOptions options,
+                  const rstd::alloc::SharedAllocator& allocator) -> CodecResult<DecoderState*> {
     if (options.max_window_bits < 8 || options.max_window_bits > 15 ||
         ((format == Format::Gzip || format == Format::MultiGzip) &&
          options.limits.max_members == u64(0)))
         return Err(Error::InvalidOptions());
-    auto state = Box<DecoderState>::try_make(format, options);
+    auto state = Box<DecoderState, rstd::alloc::SharedAllocator>::try_make_in(
+        allocator.clone(), format, options);
     if (state.is_err()) return Err(Error::Allocation());
-    return Ok(rstd::move(state.unwrap_unchecked()).into_raw().as_raw_ptr());
+    auto parts = rstd::move(state.unwrap_unchecked()).into_raw_with_allocator();
+    return Ok(parts.get<0>().as_raw_ptr());
 }
 auto decoder_workspace_bytes() noexcept -> usize {
     return usize(sizeof(DecoderState));
@@ -965,11 +968,11 @@ void destroy_encoder(EncoderState* state) noexcept {
         }
     }
 }
-void destroy_decoder(DecoderState* state) noexcept {
+void destroy_decoder(DecoderState* state, rstd::alloc::SharedAllocator allocator) noexcept {
     if (state) {
         [[unsafe]] {
-            auto box =
-                Box<DecoderState>::from_raw(rstd::mut_ptr<DecoderState>::from_raw_parts(state));
+            auto box = Box<DecoderState, rstd::alloc::SharedAllocator>::from_raw_in(
+                rstd::mut_ptr<DecoderState>::from_raw_parts(state), rstd::move(allocator));
         }
     }
 }

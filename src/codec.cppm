@@ -8,10 +8,10 @@ namespace licompto
 struct EncoderState;
 struct DecoderState;
 auto make_encoder(Format, EncodeOptions) -> CodecResult<EncoderState*>;
-auto make_decoder(Format, DecodeOptions) -> CodecResult<DecoderState*>;
+auto make_decoder(Format, DecodeOptions, const rstd::alloc::SharedAllocator&) -> CodecResult<DecoderState*>;
 auto decoder_workspace_bytes() noexcept -> usize;
 void destroy_encoder(EncoderState*) noexcept;
-void destroy_decoder(DecoderState*) noexcept;
+void destroy_decoder(DecoderState*, rstd::alloc::SharedAllocator) noexcept;
 auto encode(EncoderState*, slice<u8>, mut_ref<u8[]>, EncodeAction) -> CodecResult<Progress>;
 auto decode(DecoderState*, slice<u8>, mut_ref<u8[]>, InputEnd) -> CodecResult<Progress>;
 auto encoder_total_in(const EncoderState*) noexcept -> u64;
@@ -58,26 +58,31 @@ public:
 template<Format F>
 class Decoder {
     DecoderState* state_ = nullptr;
-    explicit Decoder(DecoderState* state) noexcept: state_(state) {}
+    rstd::alloc::SharedAllocator allocator_;
+    explicit Decoder(DecoderState* state, rstd::alloc::SharedAllocator allocator) noexcept
+        : state_(state), allocator_(rstd::move(allocator)) {}
 
 public:
     Decoder(const Decoder&)                    = delete;
     auto operator=(const Decoder&) -> Decoder& = delete;
-    Decoder(Decoder&& other) noexcept: state_(rstd::exchange(other.state_, nullptr)) {}
+    Decoder(Decoder&& other) noexcept
+        : state_(rstd::exchange(other.state_, nullptr)), allocator_(rstd::move(other.allocator_)) {}
     auto operator=(Decoder&& other) noexcept -> Decoder& {
         if (this != &other) {
-            destroy_decoder(state_);
+            destroy_decoder(state_, rstd::move(allocator_));
             state_ = rstd::exchange(other.state_, nullptr);
+            allocator_ = rstd::move(other.allocator_);
         }
         return *this;
     }
-    ~Decoder() { destroy_decoder(state_); }
+    ~Decoder() { destroy_decoder(state_, rstd::move(allocator_)); }
     // Bytes used by the fixed decoder state allocation.
     static auto workspace_bytes() noexcept -> usize { return decoder_workspace_bytes(); }
-    static auto make(DecodeOptions options) -> CodecResult<Decoder> {
-        auto result = make_decoder(F, options);
+    static auto make(DecodeOptions options, rstd::alloc::SharedAllocator allocator = {})
+        -> CodecResult<Decoder> {
+        auto result = make_decoder(F, options, allocator);
         if (result.is_err()) return Err(result.unwrap_err());
-        return Ok(Decoder(result.unwrap()));
+        return Ok(Decoder(result.unwrap(), rstd::move(allocator)));
     }
     auto process(slice<u8> input, mut_ref<u8[]> output, InputEnd end = InputEnd::More)
         -> CodecResult<Progress> {
