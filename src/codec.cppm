@@ -8,7 +8,8 @@ namespace licompto
 struct EncoderState;
 struct DecoderState;
 auto make_encoder(Format, EncodeOptions) -> CodecResult<EncoderState*>;
-auto make_decoder(Format, DecodeOptions, const rstd::alloc::SharedAllocator&) -> CodecResult<DecoderState*>;
+auto make_decoder(Format, DecodeOptions, const rstd::alloc::SharedAllocator&)
+    -> CodecResult<DecoderState*>;
 auto decoder_workspace_bytes() noexcept -> usize;
 void destroy_encoder(EncoderState*) noexcept;
 void destroy_decoder(DecoderState*, rstd::alloc::SharedAllocator) noexcept;
@@ -57,7 +58,7 @@ public:
 
 template<Format F>
 class Decoder {
-    DecoderState* state_ = nullptr;
+    DecoderState*                state_ = nullptr;
     rstd::alloc::SharedAllocator allocator_;
     explicit Decoder(DecoderState* state, rstd::alloc::SharedAllocator allocator) noexcept
         : state_(state), allocator_(rstd::move(allocator)) {}
@@ -70,7 +71,7 @@ public:
     auto operator=(Decoder&& other) noexcept -> Decoder& {
         if (this != &other) {
             destroy_decoder(state_, rstd::move(allocator_));
-            state_ = rstd::exchange(other.state_, nullptr);
+            state_     = rstd::exchange(other.state_, nullptr);
             allocator_ = rstd::move(other.allocator_);
         }
         return *this;

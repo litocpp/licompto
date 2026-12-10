@@ -25,9 +25,10 @@ public:
     ~LzwDecoder();
 
     // The minimum code size is between 2 and 8. The working limit covers decoder state.
-    static auto make(
-        u8 min_code_size, u64 max_output_bytes, usize max_working_bytes, SharedAllocator allocator = {})
-        -> CodecResult<LzwDecoder>;
+    static auto make(u8              min_code_size,
+                     u64             max_output_bytes,
+                     usize           max_working_bytes,
+                     SharedAllocator allocator = {}) -> CodecResult<LzwDecoder>;
 
     // StreamEnd consumes through the byte containing the end code.
     auto process(slice<u8> input, mut_ref<u8[]> output, InputEnd end = InputEnd::More)

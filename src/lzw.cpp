@@ -130,11 +130,14 @@ auto LzwDecoder::operator=(LzwDecoder&& other) noexcept -> LzwDecoder& {
 
 LzwDecoder::~LzwDecoder() = default;
 
-auto LzwDecoder::make(u8 min_code_size, u64 max_output_bytes, usize max_working_bytes, SharedAllocator allocator)
-    -> CodecResult<LzwDecoder> {
+auto LzwDecoder::make(u8              min_code_size,
+                      u64             max_output_bytes,
+                      usize           max_working_bytes,
+                      SharedAllocator allocator) -> CodecResult<LzwDecoder> {
     if (min_code_size < u8(2) || min_code_size > u8(8)) return Err(Error::InvalidOptions());
     if (max_working_bytes < usize(sizeof(LzwState))) return Err(Error::LimitExceeded());
-    auto boxed = StateBox::try_make_in(rstd::move(allocator), min_code_size.to_primitive(), max_output_bytes);
+    auto boxed = StateBox::try_make_in(
+        rstd::move(allocator), min_code_size.to_primitive(), max_output_bytes);
     if (boxed.is_err()) return Err(Error::Allocation());
     return Ok(LzwDecoder(boxed.unwrap()));
 }

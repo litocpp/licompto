@@ -1,3 +1,16 @@
+<release version="0.1.1" date="2026-12-11">
+  <description>
+    <ul>
+      <li>Add CanonicalHuffman for mapping canonical codes to symbols.</li>
+      <li>Add CanonicalHuffmanView for borrowing symbol storage.</li>
+      <li>Add LzwDecoder for streaming LZW decoding.</li>
+      <li>Expose Decoder::workspace_bytes.</li>
+      <li>Accept shared allocators for Decoder workspaces.</li>
+      <li>Accept shared allocators for LzwDecoder workspaces.</li>
+      <li>Use checked slices in codec and Huffman table operations.</li>
+    </ul>
+  </description>
+</release>
 <release version="0.1.0" date="2026-11-06">
   <description>
     <ul>

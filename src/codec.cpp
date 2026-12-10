@@ -945,7 +945,8 @@ auto make_encoder(Format format, EncodeOptions options) -> CodecResult<EncoderSt
     if (state.is_err()) return Err(Error::Allocation());
     return Ok(rstd::move(state.unwrap_unchecked()).into_raw().as_raw_ptr());
 }
-auto make_decoder(Format format, DecodeOptions options,
+auto make_decoder(Format                              format,
+                  DecodeOptions                       options,
                   const rstd::alloc::SharedAllocator& allocator) -> CodecResult<DecoderState*> {
     if (options.max_window_bits < 8 || options.max_window_bits > 15 ||
         ((format == Format::Gzip || format == Format::MultiGzip) &&
