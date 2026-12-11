@@ -101,11 +101,11 @@ TEST(Gzip, TrailerCrc32AndSize) {
 }
 
 template<typename E, typename D>
-void chunks(usize chunk, usize capacity) {
+void chunks(usize chunk, usize capacity, licompto::EncodeOptions options = {}) {
     Vec<u8> input;
     for (unsigned i = 0; i < 70000; ++i)
         input.push(u8(static_cast<rstd::uint8_t>((i * 31 + i / 257) % 251)));
-    auto          encoder = E::make().unwrap();
+    auto          encoder = E::make(options).unwrap();
     Vec<u8>       compressed;
     array<u8, 17> buffer;
     usize         position {};
@@ -154,6 +154,47 @@ TEST(Zlib, IncrementalAndCrossBlock) {
 }
 TEST(Gzip, IncrementalAndCrossBlock) {
     chunks<licompto::GzipEncoder, licompto::GzipDecoder>(usize(53), usize(17));
+}
+TEST(Zlib, StoredIncrementalAndCrossBlock) {
+    chunks<licompto::ZlibEncoder, licompto::ZlibDecoder>(
+        usize(31), usize(7), { .compression = licompto::Compression::None });
+}
+
+TEST(Deflate, StoredLimitsAfterOutputExhaustion) {
+    const auto   input   = "hello"_bytes;
+    const auto   stream  = "\x01\x05\x00\xfa\xffhello"_bytes;
+    auto         encoder = licompto::DeflateEncoder::make(
+                               { .compression = licompto::Compression::None, .max_output_bytes = u64(8) })
+                               .unwrap();
+    array<u8, 8> encoded;
+    const auto   encoding =
+        encoder.process(input, encoded.as_mut_slice(), licompto::EncodeAction::Finish).unwrap();
+    EXPECT_EQ(encoding.status, licompto::StreamStatus::NeedOutput);
+    EXPECT_EQ(encoding.consumed, usize(5));
+    EXPECT_EQ(encoding.written, usize(8));
+    EXPECT_EQ(encoded.as_slice(), stream.subslice(usize(), usize(8)));
+    auto encode_limit = encoder.process({}, encoded.as_mut_slice(), licompto::EncodeAction::Finish);
+    ASSERT_TRUE(encode_limit.is_err());
+    const auto encode_error = encode_limit.unwrap_err();
+    EXPECT_TRUE(encode_error.is_LimitExceeded());
+    EXPECT_EQ(encode_error.input_offset(), u64(5));
+    EXPECT_EQ(encode_error.output_offset(), u64(8));
+
+    auto         decoder = licompto::DeflateDecoder::make({ { u64(3) } }).unwrap();
+    array<u8, 3> decoded;
+    const auto   decoding =
+        decoder.process(stream, decoded.as_mut_slice(), licompto::InputEnd::End).unwrap();
+    EXPECT_EQ(decoding.status, licompto::StreamStatus::NeedOutput);
+    EXPECT_EQ(decoding.consumed, usize(8));
+    EXPECT_EQ(decoding.written, usize(3));
+    EXPECT_EQ(decoded.as_slice(), "hel"_bytes);
+    auto decode_limit = decoder.process(
+        stream.subslice(usize(8), usize(2)), decoded.as_mut_slice(), licompto::InputEnd::End);
+    ASSERT_TRUE(decode_limit.is_err());
+    const auto decode_error = decode_limit.unwrap_err();
+    EXPECT_TRUE(decode_error.is_LimitExceeded());
+    EXPECT_EQ(decode_error.input_offset(), u64(8));
+    EXPECT_EQ(decode_error.output_offset(), u64(3));
 }
 
 TEST(Deflate, InvalidTruncatedAndLimits) {
@@ -256,6 +297,38 @@ TEST(Deflate, FastLookupReturnsUnusedWholeBytes) {
     EXPECT_EQ(step.consumed, usize(8));
     EXPECT_EQ(step.written, usize(6));
     EXPECT_EQ(output.as_slice().subslice(usize(), step.written), "\x90\x91\x92\x93\x94\x95"_bytes);
+}
+
+TEST(Deflate, FastLookupReadsMatchExtraBits) {
+    const auto     input    = "\x4b\x4c\x4a\x4e\x49\x4d\x4b\xcf\x20\x96\x06\x00"
+                              "unused bytes"_bytes;
+    const auto     expected = "abcdefghabcdefghabcdefghabcdefghabcdefghabcdefgh"_bytes;
+    auto           decoder  = licompto::DeflateDecoder::make({ { u64(512) } }).unwrap();
+    array<u8, 512> output;
+    auto step = decoder.process(input, output.as_mut_slice(), licompto::InputEnd::End).unwrap();
+    EXPECT_EQ(step.status, licompto::StreamStatus::StreamEnd);
+    EXPECT_EQ(step.consumed, usize(12));
+    EXPECT_EQ(step.written, expected.len());
+    EXPECT_EQ(output.as_slice().subslice(usize(), step.written), expected);
+}
+
+TEST(Deflate, FastLookupKeepsReservedCodeErrorOffsets) {
+    const array<slice<u8>, 2> inputs {
+        "\x4b\x1c\x03"
+        "unused bytes"_bytes,
+        "\x4b\x04\x3e"
+        "unused bytes"_bytes,
+    };
+    for (auto input : inputs) {
+        auto           decoder = licompto::DeflateDecoder::make({ { u64(512) } }).unwrap();
+        array<u8, 512> output;
+        auto result = decoder.process(input, output.as_mut_slice(), licompto::InputEnd::End);
+        ASSERT_TRUE(result.is_err());
+        const auto error = result.unwrap_err();
+        EXPECT_TRUE(error.is_InvalidData());
+        EXPECT_EQ(error.input_offset(), u64(3));
+        EXPECT_EQ(error.output_offset(), u64(1));
+    }
 }
 
 TEST(Deflate, LongCodesReplaceFixedPrefixTable) {

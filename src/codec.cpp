@@ -75,16 +75,34 @@ struct Call {
         ++total_out;
         return true;
     }
+    auto output_capacity() const -> Count {
+        return rstd::min(Count(output.len().to_primitive() - written), max_output - total_out);
+    }
+    void write(const void* source, Size count) {
+        [[unsafe]] { __builtin_memcpy(output.as_raw_ptr() + written, source, count); }
+        written += count;
+        total_out += count;
+    }
 };
 
-template<unsigned Symbols, unsigned PrefixBits>
+enum class HuffmanAlphabet
+{
+    LiteralLength,
+    Distance,
+    CodeLength
+};
+
+template<unsigned Symbols, unsigned PrefixBits, HuffmanAlphabet Alphabet>
 struct Huffman {
     static constexpr unsigned prefix_size = 1u << PrefixBits;
 
     struct Entry {
-        unsigned short symbol {};
-        unsigned char  length {};
+        rstd::uint32_t symbol : 9 {};
+        rstd::uint32_t length : 4 {};
+        rstd::uint32_t extra : 4 {};
+        rstd::uint32_t base : 15 {};
     };
+    static_assert(sizeof(Entry) == sizeof(rstd::uint32_t));
 
     CanonicalHuffman<Symbols, 15> codes;
     array<Entry, prefix_size>     prefix;
@@ -104,8 +122,20 @@ struct Huffman {
             const auto reversed =
                 unsigned(__builtin_bitreverse16(static_cast<rstd::uint16_t>(code))) >>
                 (16 - length);
-            const auto entry =
-                Entry { static_cast<unsigned short>(symbol), static_cast<unsigned char>(length) };
+            Entry entry { symbol, length };
+            if constexpr (Alphabet == HuffmanAlphabet::LiteralLength) {
+                if (symbol >= 257 && symbol <= 285) {
+                    const auto index = usize(symbol - 257);
+                    entry.extra      = length_extra[index];
+                    entry.base       = length_base[index];
+                }
+            } else if constexpr (Alphabet == HuffmanAlphabet::Distance) {
+                if (symbol < 30) {
+                    const auto index = usize(symbol);
+                    entry.extra      = distance_extra[index];
+                    entry.base       = distance_base[index];
+                }
+            }
             for (auto i = reversed; i < prefix_size; i += 1u << length) prefix[usize(i)] = entry;
         });
         return true;
@@ -141,13 +171,13 @@ struct RawInflate {
     array<unsigned, 288>   literal_lengths {};
     array<unsigned, 32>    distance_lengths {};
     array<unsigned, 320>   lengths {};
-    Huffman<288, 9>        literal_tree;
-    Huffman<32, 6>         distance_tree;
-    Huffman<19, 7>         code_tree;
-    unsigned               symbol_code = 0, symbol_length = 0;
-    unsigned               hlit = 0, hdist = 0, hclen = 0, index = 0;
-    unsigned               repeat = 0, length = 0, distance = 0, symbol = 0;
-    bool                   final_block = false;
+    Huffman<288, 9, HuffmanAlphabet::LiteralLength> literal_tree;
+    Huffman<32, 6, HuffmanAlphabet::Distance>       distance_tree;
+    Huffman<19, 7, HuffmanAlphabet::CodeLength>     code_tree;
+    unsigned                                        symbol_code = 0, symbol_length = 0;
+    unsigned                                        hlit = 0, hdist = 0, hclen = 0, index = 0;
+    unsigned repeat = 0, length = 0, distance = 0, symbol = 0;
+    bool     final_block = false;
 
     void reset(unsigned limit = window_size) {
         state       = State::Header;
@@ -170,8 +200,8 @@ struct RawInflate {
         bit_count -= size;
         return true;
     }
-    template<unsigned Symbols, unsigned PrefixBits>
-    auto read_symbol(Call& c, const Huffman<Symbols, PrefixBits>& tree) -> int {
+    template<unsigned Symbols, unsigned PrefixBits, HuffmanAlphabet Alphabet>
+    auto read_symbol(Call& c, const Huffman<Symbols, PrefixBits, Alphabet>& tree) -> int {
         if (symbol_length == 0) {
             // Look ahead without consuming any bytes past the matched symbol.
             auto lookahead     = bits;
@@ -314,20 +344,15 @@ struct RawInflate {
                 if (literal.symbol < 256) {
                     output[output_position++] = static_cast<rstd::byte>(literal.symbol);
                 } else {
-                    const auto length_index = usize(literal.symbol - 257);
-                    const auto extra_length = length_extra[length_index];
-                    const auto match_length = length_base[length_index] +
-                                              unsigned((hold >> used) & ((1u << extra_length) - 1));
-                    used += extra_length;
+                    const auto match_length =
+                        literal.base + unsigned((hold >> used) & ((1u << literal.extra) - 1));
+                    used += literal.extra;
                     const auto entry = distances[(hold >> used) & (distance_tree.prefix_size - 1)];
                     if (entry.length == 0 || entry.symbol >= 30) break;
                     used += entry.length;
-                    const auto distance_index = usize(entry.symbol);
-                    const auto extra_distance = distance_extra[distance_index];
                     const auto match_distance =
-                        distance_base[distance_index] +
-                        unsigned((hold >> used) & ((1u << extra_distance) - 1));
-                    used += extra_distance;
+                        entry.base + unsigned((hold >> used) & ((1u << entry.extra) - 1));
+                    used += entry.extra;
                     const auto produced = output_position - output_begin;
                     if (! has_history(match_distance, produced)) break;
                     copy_match_bytes(
@@ -387,9 +412,20 @@ struct RawInflate {
             case State::Stored:
                 while (length != 0) {
                     if (! c.space()) return Run::Output;
-                    if (! c.byte(value)) return Run::Input;
-                    if (! c.emit(value)) return Run::Output;
-                    --length;
+                    const auto available = c.input.len().to_primitive() - c.consumed;
+                    if (available == 0) return Run::Input;
+                    const auto input_quota = ~Count(0) - c.total_in;
+                    if (input_quota == 0) {
+                        c.fail(Error::LimitExceeded());
+                        return Run::Input;
+                    }
+                    const auto input_capacity = rstd::min(Count(available), input_quota);
+                    const auto capacity       = rstd::min(input_capacity, c.output_capacity());
+                    const auto count = static_cast<unsigned>(rstd::min(Count(length), capacity));
+                    [[unsafe]] { c.write(c.input.as_raw_ptr() + c.consumed, count); }
+                    c.consumed += count;
+                    c.total_in += count;
+                    length -= count;
                 }
                 state = final_block ? State::Done : State::Header;
                 break;
@@ -681,9 +717,17 @@ struct RawDeflate {
         for (unsigned i = 0; i < size; ++i) byte(value >> ((big ? size - 1 - i : i) * 8));
     }
     auto drain(Call& c) -> bool {
-        while (pending_position < pending_size) {
-            if (! c.emit(pending[usize(pending_position)])) return false;
-            ++pending_position;
+        if (pending_position < pending_size) {
+            const auto count = static_cast<unsigned>(
+                rstd::min(Count(pending_size - pending_position), c.output_capacity()));
+            if (count != 0) {
+                [[unsafe]] { c.write(pending.data() + pending_position, count); }
+                pending_position += count;
+            }
+            if (pending_position < pending_size) {
+                c.space();
+                return false;
+            }
         }
         pending_position = pending_size = 0;
         return true;
@@ -940,7 +984,10 @@ struct RawDeflate {
             align();
             integer(filled, 2);
             integer(filled ^ 65535u, 2);
-            for (unsigned i = 0; i < filled; ++i) byte(data[usize(history + i)]);
+            [[unsafe]] {
+                __builtin_memcpy(pending.data() + pending_size, data.data() + history, filled);
+            }
+            pending_size += filled;
         } else {
             if (method == 1) {
                 for (unsigned i = 0; i < 288; ++i)
@@ -963,15 +1010,17 @@ struct RawDeflate {
             }
             write_tokens();
         }
-        const auto end     = history + filled;
-        const auto keep    = end < 32768 ? end : 32768;
-        const auto discard = end - keep;
-        if (discard != 0) {
-            for (unsigned i = 0; i < keep; ++i) data[usize(i)] = data[usize(discard + i)];
-            if (! final && compression != Compression::None) slide_matches(discard, keep);
+        if (compression != Compression::None) {
+            const auto end     = history + filled;
+            const auto keep    = end < 32768 ? end : 32768;
+            const auto discard = end - keep;
+            if (discard != 0) {
+                for (unsigned i = 0; i < keep; ++i) data[usize(i)] = data[usize(discard + i)];
+                if (! final) slide_matches(discard, keep);
+            }
+            history = keep;
         }
-        history = keep;
-        filled  = 0;
+        filled = 0;
         if (final) align();
     }
     void sync_flush() {
@@ -1340,10 +1389,14 @@ auto encode(EncoderState* state, slice<u8> input, mut_ref<u8[]> output, EncodeAc
             c.fail(Error::LimitExceeded());
             return result(StreamStatus::Progress);
         }
-        for (unsigned i = 0; i < count; ++i)
-            s->raw.data[usize(s->raw.history + s->raw.filled + i)] =
-                c.input[usize(c.consumed + i)].to_primitive();
         auto accepted = c.input.subslice(usize(before), usize(count));
+        if (count != 0) {
+            [[unsafe]] {
+                __builtin_memcpy(s->raw.data.data() + s->raw.history + s->raw.filled,
+                                 accepted.as_raw_ptr(),
+                                 count);
+            }
+        }
         s->checksum.update(s->format, accepted);
         s->raw.filled += count;
         c.consumed += count;
