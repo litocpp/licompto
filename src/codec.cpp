@@ -120,6 +120,9 @@ struct Huffman {
 };
 
 struct RawInflate {
+    static constexpr unsigned window_size = 32768;
+    static constexpr unsigned window_mask = window_size - 1;
+
     enum class State
     {
         Header,
@@ -137,23 +140,23 @@ struct RawInflate {
         Copy,
         Done
     };
-    State                state     = State::Header;
-    Count                bits      = 0;
-    unsigned             bit_count = 0;
-    array<u8, 32768>     window {};
-    unsigned             position = 0, history = 0, window_limit = 32768;
-    array<unsigned, 288> literal_lengths {};
-    array<unsigned, 32>  distance_lengths {};
-    array<unsigned, 320> lengths {};
-    Huffman<288, 9>      literal_tree;
-    Huffman<32, 6>       distance_tree;
-    Huffman<19, 7>       code_tree;
-    unsigned             symbol_code = 0, symbol_length = 0;
-    unsigned             hlit = 0, hdist = 0, hclen = 0, index = 0;
-    unsigned             repeat = 0, length = 0, distance = 0, symbol = 0;
-    bool                 final_block = false;
+    State                  state     = State::Header;
+    Count                  bits      = 0;
+    unsigned               bit_count = 0;
+    array<u8, window_size> window {};
+    unsigned               position = 0, history = 0, window_limit = window_size;
+    array<unsigned, 288>   literal_lengths {};
+    array<unsigned, 32>    distance_lengths {};
+    array<unsigned, 320>   lengths {};
+    Huffman<288, 9>        literal_tree;
+    Huffman<32, 6>         distance_tree;
+    Huffman<19, 7>         code_tree;
+    unsigned               symbol_code = 0, symbol_length = 0;
+    unsigned               hlit = 0, hdist = 0, hclen = 0, index = 0;
+    unsigned               repeat = 0, length = 0, distance = 0, symbol = 0;
+    bool                   final_block = false;
 
-    void reset(unsigned limit = 32768) {
+    void reset(unsigned limit = window_size) {
         state       = State::Header;
         bits        = 0;
         bit_count   = 0;
@@ -213,31 +216,62 @@ struct RawInflate {
         c.fail(Error::InvalidData());
         return -2;
     }
-    auto emit(Call& c, unsigned value) -> bool {
-        if (! c.emit(value)) return false;
-        window[usize(position)] = u8(value);
-        position                = (position + 1) & 32767;
-        if (history < window_limit) ++history;
-        return true;
+    auto has_history(unsigned back, Size produced) const noexcept -> bool {
+        return back <= window_limit && (back <= history || back - history <= produced);
     }
-    void copy_match(Call& c, unsigned count) {
-        auto source = (position + 32768 - distance) & 32767;
-        // The output range was checked once and both ring indices stay within 32 KiB.
+    void copy_match_bytes(rstd::byte* out, Size produced, unsigned offset, unsigned count) const {
+        auto remaining = count;
+        // The match distance and capacity were checked before entering the copy.
         [[unsafe]] {
-            auto* out  = c.output.as_raw_ptr() + c.written;
-            auto* ring = window.as_mut_slice().as_raw_ptr();
-            for (unsigned i = 0; i < count; ++i) {
-                auto value     = ring[source];
-                out[i]         = value;
-                ring[position] = value;
-                source         = (source + 1) & 32767;
-                position       = (position + 1) & 32767;
+            if (offset > produced) {
+                const auto  back  = offset - static_cast<unsigned>(produced);
+                const auto  start = (position + window_size - back) & window_mask;
+                const auto  older = rstd::min(remaining, back);
+                const auto  first = rstd::min(older, window_size - start);
+                const auto* ring  = window.as_slice().as_raw_ptr();
+                __builtin_memcpy(out, ring + start, first);
+                if (older != first) __builtin_memcpy(out + first, ring, older - first);
+                out += older;
+                remaining -= older;
+            }
+            if (remaining != 0) {
+                if (remaining <= offset) {
+                    __builtin_memcpy(out, out - offset, remaining);
+                } else if (offset == 1) {
+                    __builtin_memset(out, static_cast<unsigned char>(out[-1]), remaining);
+                } else {
+                    __builtin_memcpy(out, out - offset, offset);
+                    for (auto copied = offset; copied < remaining;) {
+                        const auto size = rstd::min(copied, remaining - copied);
+                        __builtin_memcpy(out + copied, out, size);
+                        copied += size;
+                    }
+                }
             }
         }
-        history = rstd::min(history + count, window_limit);
+    }
+    void copy_match(Call& c, Size output_begin, unsigned count) {
+        [[unsafe]] {
+            copy_match_bytes(
+                c.output.as_raw_ptr() + c.written, c.written - output_begin, distance, count);
+        }
         c.written += count;
         c.total_out += count;
         length -= count;
+    }
+    void save_history(const Call& c, Size produced) {
+        if (produced == 0) return;
+        const auto saved = static_cast<unsigned>(rstd::min(produced, Size(window_limit)));
+        position         = (position + static_cast<unsigned>(produced & window_mask)) & window_mask;
+        const auto start = (position + window_size - saved) & window_mask;
+        const auto first = rstd::min(saved, window_size - start);
+        [[unsafe]] {
+            auto*       ring = window.as_mut_slice().as_raw_ptr();
+            const auto* tail = c.output.as_ref().as_raw_ptr() + c.written - saved;
+            __builtin_memcpy(ring + start, tail, first);
+            if (first != saved) __builtin_memcpy(ring, tail + first, saved - first);
+        }
+        history = rstd::min(history + saved, window_limit);
     }
     void fixed() {
         for (unsigned i = 0; i < 288; ++i)
@@ -246,7 +280,88 @@ struct RawInflate {
         literal_tree.build(literal_lengths.as_slice().subslice(usize(), usize(288)), false, false);
         distance_tree.build(distance_lengths.as_slice().subslice(usize(), usize(32)), false, false);
     }
+    void fast_codes(Call& c, Size output_begin) {
+        constexpr Size read_size = sizeof(Count);
+        constexpr Size max_match = 258;
+        const auto     read_capacity =
+            rstd::min(Count(c.input.len().to_primitive() - c.consumed), ~Count(0) - c.total_in);
+        const auto write_capacity =
+            rstd::min(Count(c.output.len().to_primitive() - c.written), c.max_output - c.total_out);
+        if (symbol_length != 0 || bit_count >= 8 || read_capacity < read_size ||
+            write_capacity < max_match)
+            return;
+
+        auto       input_position  = c.consumed;
+        auto       output_position = c.written;
+        auto       hold            = bits;
+        auto       held            = bit_count;
+        const auto last_read       = input_position + static_cast<Size>(read_capacity) - read_size;
+        const auto last_write = output_position + static_cast<Size>(write_capacity) - max_match;
+        // Each iteration has room for one bounded word read and the longest legal match.
+        [[unsafe]] {
+            const auto* input     = c.input.as_raw_ptr();
+            auto*       output    = c.output.as_raw_ptr();
+            const auto* literals  = literal_tree.prefix.as_slice().as_raw_ptr();
+            const auto* distances = distance_tree.prefix.as_slice().as_raw_ptr();
+            while (input_position <= last_read && output_position <= last_write) {
+                if (held < 48) {
+                    Count next;
+                    __builtin_memcpy(&next, input + input_position, read_size);
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+                    next = __builtin_bswap64(next);
+#endif
+                    const auto refill = (56u - held) & ~7u;
+                    hold |= (next & ((Count(1) << refill) - 1)) << held;
+                    input_position += refill / 8;
+                    held += refill;
+                }
+                const auto literal = literals[hold & (literal_tree.prefix_size - 1)];
+                if (literal.length == 0 || literal.symbol == 256 || literal.symbol > 285) break;
+                auto used = unsigned(literal.length);
+                if (literal.symbol < 256) {
+                    output[output_position++] = static_cast<rstd::byte>(literal.symbol);
+                } else {
+                    const auto length_index = usize(literal.symbol - 257);
+                    const auto extra_length = length_extra[length_index];
+                    const auto match_length = length_base[length_index] +
+                                              unsigned((hold >> used) & ((1u << extra_length) - 1));
+                    used += extra_length;
+                    const auto entry = distances[(hold >> used) & (distance_tree.prefix_size - 1)];
+                    if (entry.length == 0 || entry.symbol >= 30) break;
+                    used += entry.length;
+                    const auto distance_index = usize(entry.symbol);
+                    const auto extra_distance = distance_extra[distance_index];
+                    const auto match_distance =
+                        distance_base[distance_index] +
+                        unsigned((hold >> used) & ((1u << extra_distance) - 1));
+                    used += extra_distance;
+                    const auto produced = output_position - output_begin;
+                    if (! has_history(match_distance, produced)) break;
+                    copy_match_bytes(
+                        output + output_position, produced, match_distance, match_length);
+                    output_position += match_length;
+                }
+                hold >>= used;
+                held -= used;
+            }
+        }
+        // Return unused whole bytes to the caller's buffer, including a potential trailer.
+        input_position -= held / 8;
+        bit_count = held % 8;
+        bits      = hold & ((Count(1) << bit_count) - 1);
+        c.total_in += input_position - c.consumed;
+        c.total_out += output_position - c.written;
+        c.consumed = input_position;
+        c.written  = output_position;
+    }
     auto run(Call& c) -> Run {
+        const auto output_begin = c.written;
+        const auto result       = decode_blocks(c, output_begin);
+        if (! c.failed && (result == Run::Input || result == Run::Output))
+            save_history(c, c.written - output_begin);
+        return result;
+    }
+    auto decode_blocks(Call& c, Size output_begin) -> Run {
         unsigned value = 0;
         for (;;) {
             switch (state) {
@@ -280,7 +395,7 @@ struct RawInflate {
                 while (length != 0) {
                     if (! c.space()) return Run::Output;
                     if (! c.byte(value)) return Run::Input;
-                    if (! emit(c, value)) return Run::Output;
+                    if (! c.emit(value)) return Run::Output;
                     --length;
                 }
                 state = final_block ? State::Done : State::Header;
@@ -353,11 +468,12 @@ struct RawInflate {
                 state = State::Lengths;
                 break;
             case State::Codes: {
+                fast_codes(c, output_begin);
                 auto next = read_symbol(c, literal_tree);
                 if (next < 0) return next == -1 ? Run::Input : Run::Error;
                 symbol = static_cast<unsigned>(next);
                 if (symbol < 256) {
-                    if (emit(c, symbol)) continue;
+                    if (c.emit(symbol)) continue;
                     state = State::Literal;
                     return Run::Output;
                 }
@@ -373,7 +489,7 @@ struct RawInflate {
                 state = State::LengthExtra;
             } break;
             case State::Literal:
-                if (! emit(c, symbol)) return Run::Output;
+                if (! c.emit(symbol)) return Run::Output;
                 state = State::Codes;
                 break;
             case State::LengthExtra:
@@ -394,7 +510,7 @@ struct RawInflate {
             case State::DistanceExtra:
                 if (! take(c, distance_extra[usize(symbol)], value)) return Run::Input;
                 distance = distance_base[usize(symbol)] + value;
-                if (distance > history) {
+                if (! has_history(distance, c.written - output_begin)) {
                     c.fail(Error::InvalidData());
                     return Run::Error;
                 }
@@ -405,7 +521,7 @@ struct RawInflate {
                     if (! c.space()) return Run::Output;
                     auto count = rstd::min(Count(length), c.max_output - c.total_out);
                     count      = rstd::min(count, Count(c.output.len().to_primitive() - c.written));
-                    copy_match(c, static_cast<unsigned>(count));
+                    copy_match(c, output_begin, static_cast<unsigned>(count));
                 }
                 state = State::Codes;
                 break;
@@ -589,29 +705,71 @@ struct RawDeflate {
         previous[usize(position)] = heads[usize(key)];
         heads[usize(key)]         = static_cast<int>(position);
     }
-    auto match_length(unsigned first, unsigned second, unsigned maximum) const -> unsigned {
-        unsigned matched = 0;
-        // Both positions have maximum readable bytes in the current history and lookahead.
+    template<typename Word>
+    static auto read_match_word(const unsigned char* bytes) noexcept -> Word {
+        Word value;
+        [[unsafe]] { __builtin_memcpy(&value, bytes, sizeof(value)); }
+        return value;
+    }
+    static auto match_length(const unsigned char* query,
+                             const unsigned char* candidate,
+                             unsigned             maximum,
+                             Count                query_word) -> unsigned {
+        unsigned matched = 2;
+        // The two-byte prefix has matched and both positions have maximum readable bytes.
         [[unsafe]] {
-            const auto* bytes = data.data();
-            while (maximum - matched >= sizeof(Count)) {
-                Count left, right;
-                __builtin_memcpy(&left, bytes + first + matched, sizeof(left));
-                __builtin_memcpy(&right, bytes + second + matched, sizeof(right));
-                const auto difference = u64(left ^ right);
-                if (difference != u64()) {
+            if (maximum - matched >= sizeof(Count)) {
+                auto difference = u64(query_word ^ read_match_word<Count>(candidate + matched));
+                for (;;) {
+                    if (difference != u64()) {
 #if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-                    return matched + difference.trailing_zeros().to_primitive() / 8;
+                        return matched + difference.trailing_zeros().to_primitive() / 8;
 #else
-                    return matched + difference.leading_zeros().to_primitive() / 8;
+                        return matched + difference.leading_zeros().to_primitive() / 8;
 #endif
+                    }
+                    matched += sizeof(Count);
+                    if (maximum - matched < sizeof(Count)) break;
+                    difference = u64(read_match_word<Count>(query + matched) ^
+                                     read_match_word<Count>(candidate + matched));
                 }
-                matched += sizeof(Count);
             }
-            while (matched < maximum && bytes[first + matched] == bytes[second + matched])
-                ++matched;
+            while (matched < maximum && query[matched] == candidate[matched]) ++matched;
         }
         return matched;
+    }
+    auto find_match(unsigned position, unsigned end, unsigned probes) const -> Token {
+        auto       candidate = heads[usize(hash(position))];
+        const auto oldest    = position > 32768 ? static_cast<int>(position - 32768) : 0;
+        if (candidate < oldest) return {};
+
+        const auto maximum  = end - position < 258 ? end - position : 258;
+        unsigned   best     = 2;
+        unsigned   distance = 0;
+        [[unsafe]] {
+            const auto* bytes  = data.data();
+            const auto* query  = bytes + position;
+            const auto* chain  = previous.data();
+            const auto  prefix = read_match_word<rstd::uint16_t>(query);
+            const auto  query_word =
+                maximum >= sizeof(Count) + 2 ? read_match_word<Count>(query + 2) : Count();
+            auto suffix = read_match_word<rstd::uint16_t>(query + best - 1);
+            do {
+                const auto* match = bytes + candidate;
+                if (read_match_word<rstd::uint16_t>(match + best - 1) == suffix &&
+                    read_match_word<rstd::uint16_t>(match) == prefix) {
+                    const auto count = match_length(query, match, maximum, query_word);
+                    if (count > best) {
+                        best     = count;
+                        distance = position - static_cast<unsigned>(candidate);
+                        if (best == maximum) break;
+                        suffix = read_match_word<rstd::uint16_t>(query + best - 1);
+                    }
+                }
+                candidate = chain[candidate];
+            } while (candidate >= oldest && --probes != 0);
+        }
+        return { static_cast<unsigned short>(best), static_cast<unsigned short>(distance) };
     }
     void tokenize(Compression compression) {
         for (auto& head : heads) head = -1;
@@ -624,38 +782,20 @@ struct RawDeflate {
                       : compression == Compression::Best ? 256u
                                                          : 64u;
         for (unsigned i = history; i < end;) {
-            unsigned best = 0, distance = 0;
-            if (i + 2 < end) {
-                auto candidate = heads[usize(hash(i))];
-                auto maximum   = end - i < 258 ? end - i : 258;
-                auto remaining = probes;
-                while (candidate >= 0 && i - static_cast<unsigned>(candidate) <= 32768 &&
-                       remaining-- != 0) {
-                    const auto start = static_cast<unsigned>(candidate);
-                    if (data[usize(start + best)] == data[usize(i + best)]) {
-                        const auto count = match_length(start, i, maximum);
-                        if (count >= 3 && count > best) {
-                            best     = count;
-                            distance = i - start;
-                            if (best == maximum) break;
-                        }
-                    }
-                    candidate = previous[usize(candidate)];
-                }
-            }
-            if (best >= 3) {
-                tokens[usize(token_count++)] = Token { static_cast<unsigned short>(best),
-                                                       static_cast<unsigned short>(distance) };
-                ++literal_freq[usize(257 + length_symbols[usize(best)])];
-                ++distance_freq[usize(distance_symbol(distance))];
+            const auto match   = i + 2 < end ? find_match(i, end, probes) : Token {};
+            unsigned   advance = 1;
+            if (match.distance != 0) {
+                advance                      = match.value;
+                tokens[usize(token_count++)] = match;
+                ++literal_freq[usize(257 + length_symbols[usize(advance)])];
+                ++distance_freq[usize(distance_symbol(match.distance))];
             } else {
-                best                         = 1;
                 tokens[usize(token_count++)] = Token { data[usize(i)], 0 };
                 ++literal_freq[usize(data[usize(i)])];
             }
-            for (unsigned j = 0; j < best; ++j)
+            for (unsigned j = 0; j < advance; ++j)
                 if (i + j + 2 < end) insert(i + j);
-            i += best;
+            i += advance;
         }
         ++literal_freq[usize(256)];
     }

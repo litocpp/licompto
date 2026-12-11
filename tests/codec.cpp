@@ -246,3 +246,45 @@ TEST(Deflate, FixedEndCodeKeepsFollowingByte) {
     EXPECT_EQ(decoded.unwrap().bytes.as_slice(), "\x90\x91\x92\x93\x94\x95"_bytes);
     EXPECT_EQ(decoded.unwrap().consumed, usize(8));
 }
+
+TEST(Deflate, FastLookupReturnsUnusedWholeBytes) {
+    const auto     input   = "\x9b\x30\x71\xd2\xe4\x29\x53\x01unused bytes"_bytes;
+    auto           decoder = licompto::DeflateDecoder::make({ { u64(512) } }).unwrap();
+    array<u8, 512> output;
+    auto step = decoder.process(input, output.as_mut_slice(), licompto::InputEnd::End).unwrap();
+    EXPECT_EQ(step.status, licompto::StreamStatus::StreamEnd);
+    EXPECT_EQ(step.consumed, usize(8));
+    EXPECT_EQ(step.written, usize(6));
+    EXPECT_EQ(output.as_slice().subslice(usize(), step.written), "\x90\x91\x92\x93\x94\x95"_bytes);
+}
+
+TEST(Deflate, ResumesOverlappingMatchFromPreviousOutput) {
+    const auto    input   = "\x4b\x4c\x4a\x4e\x1c\x45\xc4\x21\x00"_bytes;
+    auto          decoder = licompto::DeflateDecoder::make({ { u64(300) }, 8 }).unwrap();
+    array<u8, 13> first;
+    auto part = decoder.process(input, first.as_mut_slice(), licompto::InputEnd::End).unwrap();
+    ASSERT_EQ(part.status, licompto::StreamStatus::NeedOutput);
+    ASSERT_EQ(part.written, usize(13));
+
+    array<u8, 287> second;
+    auto           remaining = input.subslice(part.consumed, input.len() - part.consumed);
+    auto tail = decoder.process(remaining, second.as_mut_slice(), licompto::InputEnd::End).unwrap();
+    EXPECT_EQ(tail.status, licompto::StreamStatus::StreamEnd);
+    EXPECT_EQ(tail.written, usize(287));
+    EXPECT_EQ(part.consumed + tail.consumed, input.len());
+    for (usize i {}; i < first.as_slice().len(); ++i)
+        EXPECT_EQ(first[i], "abc"_bytes[i % usize(3)]);
+    for (usize i {}; i < second.as_slice().len(); ++i)
+        EXPECT_EQ(second[i], "abc"_bytes[(i + part.written) % usize(3)]);
+}
+
+TEST(Deflate, EnforcesWindowLimitInsideCurrentOutput) {
+    Vec<u8> original;
+    for (unsigned i = 0; i < 514; ++i) original.push(u8(static_cast<unsigned char>(i % 257)));
+    auto compressed = licompto::compress<licompto::DeflateEncoder>(original.as_slice()).unwrap();
+    auto limited =
+        licompto::decompress<licompto::DeflateDecoder>(compressed.as_slice(), { { u64(514) }, 8 });
+    ASSERT_TRUE(limited.is_err());
+    EXPECT_TRUE(limited.unwrap_err().is_InvalidData());
+    EXPECT_EQ(limited.unwrap_err().output_offset(), u64(257));
+}
