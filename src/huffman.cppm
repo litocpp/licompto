@@ -59,6 +59,16 @@ public:
     auto symbol_count() const noexcept -> unsigned { return first_symbol_[usize(MaxBits + 1)]; }
     auto complete() const noexcept -> bool { return complete_; }
 
+    void visit_codes(unsigned limit, auto visit) const noexcept {
+        const auto last = rstd::min(limit, max_length_);
+        for (unsigned length = 1; length <= last; ++length) {
+            auto       code = first_code_[usize(length)];
+            const auto end  = first_symbol_[usize(length + 1)];
+            for (auto index = first_symbol_[usize(length)]; index < end; ++index)
+                visit(usize(index), length, code++);
+        }
+    }
+
     auto lookup(unsigned length, unsigned code) const noexcept -> Option<usize> {
         if (length == 0 || length > max_length_ || code < first_code_[usize(length)]) return None();
         const auto offset = code - first_code_[usize(length)];
@@ -110,6 +120,12 @@ public:
     auto max_length() const noexcept -> unsigned { return layout_.max_length(); }
     auto symbol_count() const noexcept -> unsigned { return layout_.symbol_count(); }
     auto complete() const noexcept -> bool { return layout_.complete(); }
+
+    void visit_codes(unsigned limit, auto visit) const noexcept {
+        layout_.visit_codes(limit, [&](usize index, unsigned length, unsigned code) {
+            visit(symbols_[index], length, code);
+        });
+    }
 
     // The caller supplies the bits in code order, with any unused high bits zero.
     auto lookup(unsigned length, unsigned code) const noexcept -> Option<u32> {

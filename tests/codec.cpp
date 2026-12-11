@@ -258,6 +258,15 @@ TEST(Deflate, FastLookupReturnsUnusedWholeBytes) {
     EXPECT_EQ(output.as_slice().subslice(usize(), step.written), "\x90\x91\x92\x93\x94\x95"_bytes);
 }
 
+TEST(Deflate, LongCodesReplaceFixedPrefixTable) {
+    const auto input = "\x8a\x00\x14\x80\x07\x48\x92\x24\x49\x92\x24\x81\xc4\xa2\xe6\x91"
+                       "\xf5\xff\x0f\x17\xfe\xf7\x3f\xff"_bytes;
+    auto decoded = licompto::decompress_prefix<licompto::DeflateDecoder>(input, { { u64(512) } });
+    ASSERT_TRUE(decoded.is_ok());
+    EXPECT_EQ(decoded.unwrap().bytes.as_slice(), "X\t"_bytes);
+    EXPECT_EQ(decoded.unwrap().consumed, usize(23));
+}
+
 TEST(Deflate, ResumesOverlappingMatchFromPreviousOutput) {
     const auto    input   = "\x4b\x4c\x4a\x4e\x1c\x45\xc4\x21\x00"_bytes;
     auto          decoder = licompto::DeflateDecoder::make({ { u64(300) }, 8 }).unwrap();

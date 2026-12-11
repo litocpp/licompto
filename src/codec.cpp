@@ -89,21 +89,6 @@ struct Huffman {
     CanonicalHuffman<Symbols, 15> codes;
     array<Entry, prefix_size>     prefix;
 
-    void build_prefix(unsigned length, unsigned code, unsigned reversed) {
-        auto symbol = codes.lookup(length, code);
-        if (symbol.is_some() || length == PrefixBits || length >= codes.max_length()) {
-            Entry entry;
-            if (symbol.is_some()) {
-                entry.symbol = static_cast<unsigned short>(symbol.unwrap().to_primitive());
-                entry.length = static_cast<unsigned char>(length);
-            }
-            for (auto i = reversed; i < prefix_size; i += 1u << length) prefix[usize(i)] = entry;
-            return;
-        }
-        build_prefix(length + 1, code << 1, reversed);
-        build_prefix(length + 1, (code << 1) | 1u, reversed | (1u << length));
-    }
-
     auto build(slice<unsigned> lengths, bool empty, bool single, unsigned limit = 15) -> bool {
         auto built = decltype(codes)::from_lengths(lengths, limit);
         if (built.is_err()) return false;
@@ -113,8 +98,16 @@ struct Huffman {
             count == 0 ? empty
                        : codes.complete() || (single && count == 1 && codes.max_length() == 1);
         if (! valid) return false;
-        build_prefix(1, 0, 0);
-        build_prefix(1, 1, 1);
+        if (! codes.complete() || codes.max_length() > PrefixBits)
+            for (auto& entry : prefix) entry = {};
+        codes.visit_codes(PrefixBits, [&](unsigned symbol, unsigned length, unsigned code) {
+            const auto reversed =
+                unsigned(__builtin_bitreverse16(static_cast<rstd::uint16_t>(code))) >>
+                (16 - length);
+            const auto entry =
+                Entry { static_cast<unsigned short>(symbol), static_cast<unsigned char>(length) };
+            for (auto i = reversed; i < prefix_size; i += 1u << length) prefix[usize(i)] = entry;
+        });
         return true;
     }
 };
@@ -700,10 +693,12 @@ struct RawDeflate {
                 data[usize(position + 2)]) &
                32767u;
     }
-    void insert(unsigned position) {
-        auto key                  = hash(position);
-        previous[usize(position)] = heads[usize(key)];
-        heads[usize(key)]         = static_cast<int>(position);
+    auto insert(unsigned position) -> int {
+        const auto key            = usize(hash(position));
+        const int  candidate      = heads[key];
+        previous[usize(position)] = candidate;
+        heads[key]                = static_cast<int>(position);
+        return candidate;
     }
     template<typename Word>
     static auto read_match_word(const unsigned char* bytes) noexcept -> Word {
@@ -711,12 +706,13 @@ struct RawDeflate {
         [[unsafe]] { __builtin_memcpy(&value, bytes, sizeof(value)); }
         return value;
     }
+    template<typename Word>
     static auto match_length(const unsigned char* query,
                              const unsigned char* candidate,
                              unsigned             maximum,
                              Count                query_word) -> unsigned {
-        unsigned matched = 2;
-        // The two-byte prefix has matched and both positions have maximum readable bytes.
+        unsigned matched = sizeof(Word);
+        // The prefix has matched and both positions have maximum readable bytes.
         [[unsafe]] {
             if (maximum - matched >= sizeof(Count)) {
                 auto difference = u64(query_word ^ read_match_word<Count>(candidate + matched));
@@ -738,51 +734,77 @@ struct RawDeflate {
         }
         return matched;
     }
-    auto find_match(unsigned position, unsigned end, unsigned probes) const -> Token {
-        auto       candidate = heads[usize(hash(position))];
-        const auto oldest    = position > 32768 ? static_cast<int>(position - 32768) : 0;
-        if (candidate < oldest) return {};
+    struct MatchSearch {
+        int      candidate;
+        int      oldest;
+        unsigned probes;
+        unsigned best = 2, distance = 0;
 
-        const auto maximum  = end - position < 258 ? end - position : 258;
-        unsigned   best     = 2;
-        unsigned   distance = 0;
+        auto has_candidate() const noexcept -> bool { return candidate >= oldest && probes != 0; }
+    };
+    template<typename Word>
+    void find_matches(unsigned position, unsigned maximum, MatchSearch& search) const {
+        constexpr unsigned width = sizeof(Word);
         [[unsafe]] {
             const auto* bytes  = data.data();
             const auto* query  = bytes + position;
             const auto* chain  = previous.data();
-            const auto  prefix = read_match_word<rstd::uint16_t>(query);
+            const auto  prefix = read_match_word<Word>(query);
             const auto  query_word =
-                maximum >= sizeof(Count) + 2 ? read_match_word<Count>(query + 2) : Count();
-            auto suffix = read_match_word<rstd::uint16_t>(query + best - 1);
+                maximum >= sizeof(Count) + width ? read_match_word<Count>(query + width) : Count();
+            auto offset = search.best + 1 - width;
+            auto suffix = read_match_word<Word>(query + offset);
             do {
-                const auto* match = bytes + candidate;
-                if (read_match_word<rstd::uint16_t>(match + best - 1) == suffix &&
-                    read_match_word<rstd::uint16_t>(match) == prefix) {
-                    const auto count = match_length(query, match, maximum, query_word);
-                    if (count > best) {
-                        best     = count;
-                        distance = position - static_cast<unsigned>(candidate);
-                        if (best == maximum) break;
-                        suffix = read_match_word<rstd::uint16_t>(query + best - 1);
+                const auto  candidate = search.candidate;
+                const auto* match     = bytes + candidate;
+                search.candidate      = chain[candidate];
+                --search.probes;
+                if (read_match_word<Word>(match + offset) == suffix &&
+                    read_match_word<Word>(match) == prefix) {
+                    const auto count = match_length<Word>(query, match, maximum, query_word);
+                    if (count > search.best) {
+                        search.best     = count;
+                        search.distance = position - static_cast<unsigned>(candidate);
+                        if (count == maximum) return;
+                        if constexpr (width < sizeof(Count)) {
+                            if (count + 1 >= width * 2) return;
+                        }
+                        offset = count + 1 - width;
+                        suffix = read_match_word<Word>(query + offset);
                     }
                 }
-                candidate = chain[candidate];
-            } while (candidate >= oldest && --probes != 0);
+            } while (search.has_candidate());
         }
-        return { static_cast<unsigned short>(best), static_cast<unsigned short>(distance) };
+    }
+    auto find_match(unsigned position, unsigned end, unsigned probes, int candidate) const
+        -> Token {
+        const auto oldest = position > 32768 ? static_cast<int>(position - 32768) : 0;
+        if (candidate < oldest) return {};
+
+        const auto  maximum = end - position < 258 ? end - position : 258;
+        MatchSearch search { candidate, oldest, probes };
+        find_matches<rstd::uint16_t>(position, maximum, search);
+        if (search.has_candidate() && search.best < maximum && search.best >= 3 && search.best < 7)
+            find_matches<rstd::uint32_t>(position, maximum, search);
+        if (search.has_candidate() && search.best < maximum && search.best >= 7)
+            find_matches<Count>(position, maximum, search);
+        return { static_cast<unsigned short>(search.best),
+                 static_cast<unsigned short>(search.distance) };
     }
     void tokenize(Compression compression) {
-        for (auto& head : heads) head = -1;
+        if (history < 3)
+            for (auto& head : heads) head = -1;
         for (auto& value : literal_freq) value = 0;
         for (auto& value : distance_freq) value = 0;
-        token_count = 0;
-        auto end    = history + filled;
-        for (unsigned i = 0; i < history && i + 2 < end; ++i) insert(i);
+        token_count               = 0;
+        auto       end            = history + filled;
+        const auto first_unhashed = history > 2 ? history - 2 : 0;
+        for (unsigned i = first_unhashed; i < history && i + 2 < end; ++i) insert(i);
         auto probes = compression == Compression::Fast   ? 16u
                       : compression == Compression::Best ? 256u
                                                          : 64u;
         for (unsigned i = history; i < end;) {
-            const auto match   = i + 2 < end ? find_match(i, end, probes) : Token {};
+            const auto match   = i + 2 < end ? find_match(i, end, probes, insert(i)) : Token {};
             unsigned   advance = 1;
             if (match.distance != 0) {
                 advance                      = match.value;
@@ -793,11 +815,22 @@ struct RawDeflate {
                 tokens[usize(token_count++)] = Token { data[usize(i)], 0 };
                 ++literal_freq[usize(data[usize(i)])];
             }
-            for (unsigned j = 0; j < advance; ++j)
-                if (i + j + 2 < end) insert(i + j);
+            for (unsigned j = 1; j < advance && i + j + 2 < end; ++j) insert(i + j);
             i += advance;
         }
         ++literal_freq[usize(256)];
+    }
+    void slide_matches(unsigned discard, unsigned keep) {
+        const int offset = static_cast<int>(discard);
+        for (auto& head : heads) head = head >= offset ? head - offset : -1;
+        [[unsafe]] {
+            auto* links = previous.data();
+            // Retained positions have links up to the last two bytes of the completed block.
+            for (unsigned i = 0; i + 2 < keep; ++i) {
+                const int link = links[discard + i];
+                links[i]       = link >= offset ? link - offset : -1;
+            }
+        }
     }
     auto cost(slice<unsigned> ll, slice<unsigned> dd) const -> Count {
         Count bits = 0;
@@ -930,9 +963,13 @@ struct RawDeflate {
             }
             write_tokens();
         }
-        auto end  = history + filled;
-        auto keep = end < 32768 ? end : 32768;
-        for (unsigned i = 0; i < keep; ++i) data[usize(i)] = data[usize(end - keep + i)];
+        const auto end     = history + filled;
+        const auto keep    = end < 32768 ? end : 32768;
+        const auto discard = end - keep;
+        if (discard != 0) {
+            for (unsigned i = 0; i < keep; ++i) data[usize(i)] = data[usize(discard + i)];
+            if (! final && compression != Compression::None) slide_matches(discard, keep);
+        }
         history = keep;
         filled  = 0;
         if (final) align();
