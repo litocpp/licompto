@@ -80,6 +80,26 @@ TEST(Gzip, Roundtrip) {
     check_roundtrip<licompto::GzipEncoder, licompto::GzipDecoder>();
 }
 
+TEST(Zlib, TrailerAdler32) {
+    auto stream = licompto::compress<licompto::ZlibEncoder>("123456789"_bytes).unwrap();
+    EXPECT_EQ(stream.as_slice().subslice(stream.len() - usize(4), usize(4)),
+              "\x09\x1e\x01\xde"_bytes);
+
+    stream[stream.len() - usize(1)] = u8(0xdf);
+    auto decoded = licompto::decompress<licompto::ZlibDecoder>(stream.as_slice(), { { u64(9) } });
+    ASSERT_TRUE(decoded.is_err());
+    const auto error = decoded.unwrap_err();
+    EXPECT_TRUE(error.is_ChecksumMismatch());
+    EXPECT_EQ(error.input_offset(), u64(stream.len().to_primitive()));
+    EXPECT_EQ(error.output_offset(), u64(9));
+}
+
+TEST(Gzip, TrailerCrc32AndSize) {
+    const auto stream = licompto::compress<licompto::GzipEncoder>("123456789"_bytes).unwrap();
+    EXPECT_EQ(stream.as_slice().subslice(stream.len() - usize(8), usize(8)),
+              "\x26\x39\xf4\xcb\x09\x00\x00\x00"_bytes);
+}
+
 template<typename E, typename D>
 void chunks(usize chunk, usize capacity) {
     Vec<u8> input;
@@ -217,4 +237,12 @@ TEST(Deflate, ZeroOutputAndMoveState) {
     auto empty_decoder = licompto::DeflateDecoder::make({ { u64(0) } }).unwrap();
     EXPECT_EQ(empty_decoder.process(empty.as_slice(), {}, licompto::InputEnd::End).unwrap().status,
               licompto::StreamStatus::StreamEnd);
+}
+
+TEST(Deflate, FixedEndCodeKeepsFollowingByte) {
+    const auto input = "\x9b\x30\x71\xd2\xe4\x29\x53\x01\xff"_bytes;
+    auto decoded     = licompto::decompress_prefix<licompto::DeflateDecoder>(input, { { u64(6) } });
+    ASSERT_TRUE(decoded.is_ok());
+    EXPECT_EQ(decoded.unwrap().bytes.as_slice(), "\x90\x91\x92\x93\x94\x95"_bytes);
+    EXPECT_EQ(decoded.unwrap().consumed, usize(8));
 }
