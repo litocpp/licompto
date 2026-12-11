@@ -1,3 +1,13 @@
+<release version="0.1.2" date="2026-12-11">
+  <description>
+    <ul>
+      <li>Decode DEFLATE literals and matches in batches and copy stored blocks in bulk.</li>
+      <li>Build Huffman prefix tables directly and precompute match lengths and distances.</li>
+      <li>Reuse DEFLATE match chains across blocks and screen candidates before comparing full matches.</li>
+      <li>Update only the payload checksum required by the stream format.</li>
+    </ul>
+  </description>
+</release>
 <release version="0.1.1" date="2026-12-11">
   <description>
     <ul>
