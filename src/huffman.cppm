@@ -89,6 +89,74 @@ class CanonicalHuffman {
     array<unsigned, Capacity>       symbols_ {};
 
 public:
+    // Uses bounded scratch space and a balanced fallback for overlong trees.
+    static auto build_lengths(slice<unsigned>     frequencies,
+                              mut_ref<unsigned[]> lengths,
+                              unsigned            limit = MaxBits) noexcept -> CodecResult<empty> {
+        if (! limit || limit > MaxBits || frequencies.len() > usize(Capacity) ||
+            lengths.len() < frequencies.len())
+            return Err(Error::InvalidData());
+        const auto size = static_cast<unsigned>(frequencies.len().to_primitive());
+        array<rstd::uint64_t, Capacity * 2> weights {};
+        array<unsigned, Capacity * 2>       parent {};
+        array<unsigned, Capacity>           used {};
+        unsigned                            count = 0;
+        for (unsigned i = 0; i < size; ++i) {
+            lengths[usize(i)] = 0;
+            if (frequencies[usize(i)] != 0) used[usize(count++)] = i;
+            weights[usize(i)] = frequencies[usize(i)];
+            parent[usize(i)]  = 0;
+        }
+        if (count > (1u << limit)) return Err(Error::InvalidData());
+        if (count == 0) return Ok(empty {});
+        if (count == 1) {
+            lengths[usize(used[usize(0)])] = 1;
+            return Ok(empty {});
+        }
+        auto nodes = size;
+        for (unsigned merge = 1; merge < count; ++merge) {
+            unsigned a = Capacity * 2, b = Capacity * 2;
+            for (unsigned i = 0; i < nodes; ++i) {
+                if (weights[usize(i)] == 0 || parent[usize(i)] != 0) continue;
+                if (a == Capacity * 2 || weights[usize(i)] < weights[usize(a)]) {
+                    b = a;
+                    a = i;
+                } else if (b == Capacity * 2 || weights[usize(i)] < weights[usize(b)])
+                    b = i;
+            }
+            weights[usize(nodes)] = weights[usize(a)] + weights[usize(b)];
+            parent[usize(nodes)]  = 0;
+            parent[usize(a)] = parent[usize(b)] = nodes;
+            ++nodes;
+        }
+        bool overflow = false;
+        for (unsigned i = 0; i < count; ++i) {
+            unsigned depth = 0, node = used[usize(i)];
+            while (parent[usize(node)] != 0) {
+                ++depth;
+                node = parent[usize(node)];
+            }
+            lengths[usize(used[usize(i)])] = depth;
+            if (depth > limit) overflow = true;
+        }
+        if (! overflow) return Ok(empty {});
+        for (unsigned i = 1; i < count; ++i) {
+            auto symbol = used[usize(i)];
+            auto j      = i;
+            while (j != 0 && frequencies[usize(used[usize(j - 1)])] < frequencies[usize(symbol)]) {
+                used[usize(j)] = used[usize(j - 1)];
+                --j;
+            }
+            used[usize(j)] = symbol;
+        }
+        unsigned depth = 0;
+        while ((1u << (depth + 1)) <= count) ++depth;
+        auto shorter = (1u << (depth + 1)) - count;
+        for (unsigned i = 0; i < count; ++i)
+            lengths[usize(used[usize(i)])] = i < shorter ? depth : depth + 1;
+        return Ok(empty {});
+    }
+
     // A zero length leaves the indexed symbol unassigned.
     static auto from_lengths(slice<unsigned> lengths, unsigned limit = MaxBits) noexcept
         -> CodecResult<CanonicalHuffman> {

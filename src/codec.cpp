@@ -591,68 +591,6 @@ auto distance_symbol(unsigned size) -> unsigned {
     return 2 * highest + ((offset >> (highest - 1)) & 1);
 }
 
-void make_lengths(slice<unsigned>     frequencies,
-                  unsigned            size,
-                  unsigned            limit,
-                  mut_ref<unsigned[]> lengths) {
-    array<unsigned, 576> weights {};
-    array<unsigned, 576> parent {};
-    array<unsigned, 288> used {};
-    unsigned             count = 0;
-    for (unsigned i = 0; i < size; ++i) {
-        lengths[usize(i)] = 0;
-        if (frequencies[usize(i)] != 0) used[usize(count++)] = i;
-        weights[usize(i)] = frequencies[usize(i)];
-        parent[usize(i)]  = 0;
-    }
-    if (count == 0) return;
-    if (count == 1) {
-        lengths[usize(used[usize(0)])] = 1;
-        return;
-    }
-    auto nodes = size;
-    for (unsigned merge = 1; merge < count; ++merge) {
-        unsigned a = 576, b = 576;
-        for (unsigned i = 0; i < nodes; ++i) {
-            if (weights[usize(i)] == 0 || parent[usize(i)] != 0) continue;
-            if (a == 576 || weights[usize(i)] < weights[usize(a)]) {
-                b = a;
-                a = i;
-            } else if (b == 576 || weights[usize(i)] < weights[usize(b)])
-                b = i;
-        }
-        weights[usize(nodes)] = weights[usize(a)] + weights[usize(b)];
-        parent[usize(nodes)]  = 0;
-        parent[usize(a)] = parent[usize(b)] = nodes;
-        ++nodes;
-    }
-    bool overflow = false;
-    for (unsigned i = 0; i < count; ++i) {
-        unsigned depth = 0, node = used[usize(i)];
-        while (parent[usize(node)] != 0) {
-            ++depth;
-            node = parent[usize(node)];
-        }
-        lengths[usize(used[usize(i)])] = depth;
-        if (depth > limit) overflow = true;
-    }
-    if (! overflow) return;
-    for (unsigned i = 1; i < count; ++i) {
-        auto symbol = used[usize(i)];
-        auto j      = i;
-        while (j != 0 && frequencies[usize(used[usize(j - 1)])] < frequencies[usize(symbol)]) {
-            used[usize(j)] = used[usize(j - 1)];
-            --j;
-        }
-        used[usize(j)] = symbol;
-    }
-    unsigned depth = 0;
-    while ((1u << (depth + 1)) <= count) ++depth;
-    auto shorter = (1u << (depth + 1)) - count;
-    for (unsigned i = 0; i < count; ++i)
-        lengths[usize(used[usize(i)])] = i < shorter ? depth : depth + 1;
-}
-
 void make_codes(slice<unsigned> lengths, unsigned size, mut_ref<unsigned[]> codes) {
     array<unsigned, 16> counts {};
     array<unsigned, 16> next {};
@@ -886,8 +824,12 @@ struct RawDeflate {
         return bits;
     }
     void dynamic() {
-        make_lengths(literal_freq.as_slice(), 286, 15, literal_lengths.as_mut_slice());
-        make_lengths(distance_freq.as_slice(), 30, 15, distance_lengths.as_mut_slice());
+        CanonicalHuffman<286, 15>::build_lengths(literal_freq.as_slice(),
+                                                 literal_lengths.as_mut_slice())
+            .unwrap();
+        CanonicalHuffman<30, 15>::build_lengths(distance_freq.as_slice(),
+                                                distance_lengths.as_mut_slice())
+            .unwrap();
         hlit = 286;
         while (hlit > 257 && literal_lengths[usize(hlit - 1)] == 0) --hlit;
         hdist = 30;
@@ -939,7 +881,8 @@ struct RawDeflate {
                     frequencies[usize(i)] = 1;
                     break;
                 }
-        make_lengths(frequencies.as_slice(), 19, 7, code_lengths.as_mut_slice());
+        CanonicalHuffman<19, 7>::build_lengths(frequencies.as_slice(), code_lengths.as_mut_slice())
+            .unwrap();
         hclen = 19;
         while (hclen > 4 && code_lengths[usize(code_order[usize(hclen - 1)])] == 0) --hclen;
     }

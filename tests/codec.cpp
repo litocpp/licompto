@@ -370,3 +370,17 @@ TEST(Deflate, EnforcesWindowLimitInsideCurrentOutput) {
     EXPECT_TRUE(limited.unwrap_err().is_InvalidData());
     EXPECT_EQ(limited.unwrap_err().output_offset(), u64(257));
 }
+
+TEST(CanonicalHuffman, BuildsBoundedLengthsFromFrequencies) {
+    using Codes = licompto::CanonicalHuffman<6, 4>;
+    const array<unsigned, 6> counts { 1u, 0u, 1u, 4u, 0xffffffffu, 6u };
+    array<unsigned, 6>       lengths {};
+    ASSERT_TRUE(Codes::build_lengths(counts.as_slice(), lengths.as_mut_slice(), 3).is_ok());
+    EXPECT_EQ(lengths[1_usize], 0u);
+    EXPECT_EQ(lengths[4_usize], 2u);
+    EXPECT_TRUE(Codes::from_lengths(lengths.as_slice()).unwrap().complete());
+    EXPECT_TRUE(Codes::build_lengths(counts.as_slice(), lengths.as_mut_slice(), 2).is_err());
+    EXPECT_TRUE(
+        Codes::build_lengths(counts.as_slice(), lengths.as_mut_slice().subslice(0_usize, 4_usize))
+            .is_err());
+}
