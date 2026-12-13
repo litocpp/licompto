@@ -1,3 +1,11 @@
+<release version="0.1.4" date="2026-12-13">
+  <description>
+    <ul>
+      <li>Add CanonicalHuffman::build_lengths to generate length-limited Huffman codes from symbol frequencies.</li>
+      <li>Use the shared code length builder in RawDeflate.</li>
+    </ul>
+  </description>
+</release>
 <release version="0.1.3" date="2026-12-13">
   <description>
     <ul>
