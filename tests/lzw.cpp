@@ -109,6 +109,64 @@ TEST(Lzw, FinishesAtEndCodeWithAnExactlyFilledOutput) {
     EXPECT_EQ(after.consumed, usize());
 }
 
+TEST(Lzw, OutputSizeStopsBeforeTheNextCode) {
+    auto         decoder = licompto::LzwDecoder::make(
+                               u8(2), u64(1), working_limit, {}, licompto::LzwTermination::OutputSize)
+                               .unwrap();
+    array<u8, 2> output {};
+    auto         progress =
+        decoder.process("\xcc\x01"_bytes, output.as_mut_slice(), licompto::InputEnd::End).unwrap();
+    EXPECT_TRUE(progress.status == licompto::StreamStatus::StreamEnd);
+    EXPECT_EQ(progress.consumed, usize(1));
+    EXPECT_EQ(progress.written, usize(1));
+    EXPECT_EQ(output[usize()], u8(1));
+    auto after = decoder.process("tail"_bytes, {}).unwrap();
+    EXPECT_TRUE(after.status == licompto::StreamStatus::StreamEnd);
+    EXPECT_EQ(after.consumed, usize());
+
+    auto empty = licompto::LzwDecoder::make(
+                     u8(2), u64(), working_limit, {}, licompto::LzwTermination::OutputSize)
+                     .unwrap();
+    auto zero  = empty.process("tail"_bytes, {}).unwrap();
+    EXPECT_TRUE(zero.status == licompto::StreamStatus::StreamEnd);
+    EXPECT_EQ(zero.consumed, usize());
+    EXPECT_EQ(zero.written, usize());
+}
+
+TEST(Lzw, OutputSizeStopsWithinAnExpansionAcrossBuffers) {
+    // Clear, 1, 6 expands to three ones.
+    auto         decoder = licompto::LzwDecoder::make(
+                               u8(2), u64(2), working_limit, {}, licompto::LzwTermination::OutputSize)
+                               .unwrap();
+    array<u8, 1> output {};
+    auto         first = decoder.process("\x8c\x01"_bytes, output.as_mut_slice()).unwrap();
+    ASSERT_TRUE(first.status == licompto::StreamStatus::NeedOutput);
+    EXPECT_EQ(first.consumed, usize(2));
+    EXPECT_EQ(first.written, usize(1));
+    EXPECT_EQ(output[usize()], u8(1));
+    auto last = decoder.process({}, output.as_mut_slice(), licompto::InputEnd::End).unwrap();
+    EXPECT_TRUE(last.status == licompto::StreamStatus::StreamEnd);
+    EXPECT_EQ(last.consumed, usize());
+    EXPECT_EQ(last.written, usize(1));
+    EXPECT_EQ(output[usize()], u8(1));
+
+    auto         strict = licompto::LzwDecoder::make(u8(2), u64(2), working_limit).unwrap();
+    array<u8, 2> pair {};
+    auto         excess = strict.process("\x8c\x01"_bytes, pair.as_mut_slice());
+    ASSERT_TRUE(excess.is_err());
+    EXPECT_TRUE(excess.unwrap_err().is_LimitExceeded());
+}
+
+TEST(Lzw, OutputSizeRejectsAnEarlyEndCode) {
+    auto         decoder = licompto::LzwDecoder::make(
+                               u8(2), u64(2), working_limit, {}, licompto::LzwTermination::OutputSize)
+                               .unwrap();
+    array<u8, 2> output {};
+    auto         short_stream = decoder.process("\x4c\x01"_bytes, output.as_mut_slice());
+    ASSERT_TRUE(short_stream.is_err());
+    EXPECT_TRUE(short_stream.unwrap_err().is_InvalidData());
+}
+
 TEST(Lzw, ReportsTruncationInvalidCodeAndLimits) {
     auto working = licompto::LzwDecoder::make(u8(2), u64(1), usize(1));
     ASSERT_TRUE(working.is_err());

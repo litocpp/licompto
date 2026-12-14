@@ -15,6 +15,7 @@ struct LzwState {
     const unsigned             clear;
     const unsigned             end;
     const u64                  max_output;
+    const LzwTermination       termination;
     unsigned                   width;
     unsigned                   next;
     unsigned                   previous = lzw_table_size;
@@ -27,11 +28,12 @@ struct LzwState {
     array<u8, lzw_table_size>  suffixes {};
     array<u8, lzw_table_size>  stack {};
 
-    LzwState(unsigned min, u64 limit) noexcept
+    LzwState(unsigned min, u64 limit, LzwTermination stop) noexcept
         : min_width(min),
           clear(1u << min),
           end(clear + 1),
           max_output(limit),
+          termination(stop),
           width(min + 1),
           next(end + 1) {}
 
@@ -83,12 +85,19 @@ struct LzwState {
 
         usize consumed {}, written {};
         for (;;) {
-            while (pending != usize()) {
-                if (total_out == max_output) return fail(Error::LimitExceeded());
+            while (pending != usize() && total_out < max_output) {
                 if (written == output.len())
                     return Ok(Progress { consumed, written, StreamStatus::NeedOutput });
                 output[written++] = stack[--pending];
                 ++total_out;
+            }
+
+            if (total_out == max_output) {
+                if (termination == LzwTermination::OutputSize) {
+                    done = true;
+                    return Ok(Progress { consumed, written, StreamStatus::StreamEnd });
+                }
+                if (pending != usize()) return fail(Error::LimitExceeded());
             }
 
             while (bit_count < width && consumed < input.len()) {
@@ -106,6 +115,7 @@ struct LzwState {
             bit_buffer >>= width;
             bit_count -= width;
             if (code == end) {
+                if (termination == LzwTermination::OutputSize) return fail(Error::InvalidData());
                 done = true;
                 return Ok(Progress { consumed, written, StreamStatus::StreamEnd });
             }
@@ -133,11 +143,12 @@ LzwDecoder::~LzwDecoder() = default;
 auto LzwDecoder::make(u8              min_code_size,
                       u64             max_output_bytes,
                       usize           max_working_bytes,
-                      SharedAllocator allocator) -> CodecResult<LzwDecoder> {
+                      SharedAllocator allocator,
+                      LzwTermination  termination) -> CodecResult<LzwDecoder> {
     if (min_code_size < u8(2) || min_code_size > u8(8)) return Err(Error::InvalidOptions());
     if (max_working_bytes < usize(sizeof(LzwState))) return Err(Error::LimitExceeded());
     auto boxed = StateBox::try_make_in(
-        rstd::move(allocator), min_code_size.to_primitive(), max_output_bytes);
+        rstd::move(allocator), min_code_size.to_primitive(), max_output_bytes, termination);
     if (boxed.is_err()) return Err(Error::Allocation());
     return Ok(LzwDecoder(boxed.unwrap()));
 }

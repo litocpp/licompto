@@ -11,6 +11,12 @@ struct LzwState;
 
 export namespace licompto
 {
+enum class LzwTermination
+{
+    EndCode,
+    OutputSize
+};
+
 // LSB-first LZW with GIF code widths, clear codes, and deferred dictionary resets.
 class LzwDecoder {
     using StateBox = Box<LzwState, SharedAllocator>;
@@ -28,9 +34,12 @@ public:
     static auto make(u8              min_code_size,
                      u64             max_output_bytes,
                      usize           max_working_bytes,
-                     SharedAllocator allocator = {}) -> CodecResult<LzwDecoder>;
+                     SharedAllocator allocator   = {},
+                     LzwTermination  termination = LzwTermination::EndCode)
+        -> CodecResult<LzwDecoder>;
 
-    // StreamEnd consumes through the byte containing the end code.
+    // OutputSize stops at exactly max_output_bytes, even within a code expansion.
+    // StreamEnd consumes through the byte containing the last required code.
     auto process(slice<u8> input, mut_ref<u8[]> output, InputEnd end = InputEnd::More)
         -> CodecResult<Progress>;
 };
