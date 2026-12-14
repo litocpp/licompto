@@ -1,3 +1,11 @@
+<release version="0.1.5" date="2026-12-15">
+  <description>
+    <ul>
+      <li>Add LzwTermination::OutputSize to stop LzwDecoder after the requested number of bytes, even within a code expansion.</li>
+      <li>Keep LzwTermination::EndCode as the default.</li>
+    </ul>
+  </description>
+</release>
 <release version="0.1.4" date="2026-12-13">
   <description>
     <ul>
