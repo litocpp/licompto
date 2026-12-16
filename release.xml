@@ -1,3 +1,10 @@
+<release version="0.1.6" date="2026-12-16">
+  <description>
+    <ul>
+      <li>Optimize LzwDecoder by writing one- and two-byte expansions directly to the output and copying longer expansions in batches.</li>
+    </ul>
+  </description>
+</release>
 <release version="0.1.5" date="2026-12-15">
   <description>
     <ul>
