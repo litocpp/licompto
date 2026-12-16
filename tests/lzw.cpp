@@ -66,6 +66,88 @@ TEST(Lzw, ReadsSelfReferentialCodesAcrossInputAndOutputBoundaries) {
     expect_fragmented(encoded.as_slice(), "\0\0\0\0\0\0\0\0\0\0"_bytes);
 }
 
+TEST(Lzw, KeepsMixedPrefixesInOrderAcrossShortWrites) {
+    CodeWriter writer;
+    writer.push(4, 3);
+    writer.push(1, 3);
+    writer.push(2, 3);
+    writer.push(6, 3);
+    writer.push(8, 4);
+    writer.push(7, 4);
+    writer.push(5, 4);
+    auto           encoded  = rstd::move(writer).finish();
+    constexpr auto expected = "\x01\x02\x01\x02\x01\x02\x01\x02\x01"_bytes;
+    expect_fragmented(encoded.as_slice(), expected);
+
+    auto decoder = licompto::LzwDecoder::make(u8(2), u64(9), working_limit).unwrap();
+    auto paused  = decoder.process(encoded.as_slice(), {}).unwrap();
+    ASSERT_TRUE(paused.status == licompto::StreamStatus::NeedOutput);
+    EXPECT_EQ(paused.written, usize());
+    EXPECT_EQ(paused.consumed, usize(1));
+    array<u8, 9> output {};
+    auto rest = encoded.as_slice().subslice(paused.consumed, encoded.len() - paused.consumed);
+    auto done = decoder.process(rest, output.as_mut_slice(), licompto::InputEnd::End).unwrap();
+    EXPECT_TRUE(done.status == licompto::StreamStatus::StreamEnd);
+    EXPECT_EQ(done.written, expected.len());
+    EXPECT_EQ(output.as_slice(), expected);
+}
+
+TEST(Lzw, RejectsOldCodesAfterClearAtTheExactOffsets) {
+    CodeWriter writer;
+    writer.push(4, 3);
+    writer.push(1, 3);
+    writer.push(2, 3);
+    writer.push(6, 3);
+    writer.push(4, 4);
+    writer.push(6, 3);
+    auto          encoded = rstd::move(writer).finish();
+    auto          decoder = licompto::LzwDecoder::make(u8(2), u64(10), working_limit).unwrap();
+    array<u8, 10> output {};
+    auto          result = decoder.process(encoded.as_slice(), output.as_mut_slice());
+    ASSERT_TRUE(result.is_err());
+    const auto& error = result.unwrap_err();
+    EXPECT_TRUE(error.is_InvalidData());
+    EXPECT_EQ(error.input_offset(), u64(3));
+    EXPECT_EQ(error.output_offset(), u64(4));
+    auto again = decoder.process({}, {});
+    ASSERT_TRUE(again.is_err());
+    EXPECT_TRUE(again.unwrap_err().is_InvalidState());
+    EXPECT_EQ(again.unwrap_err().output_offset(), u64(4));
+}
+
+TEST(Lzw, ExpandsTheLongestPrefixAcrossBuffers) {
+    CodeWriter writer;
+    writer.push(4, 3);
+    writer.push(1, 3);
+    unsigned width = 3;
+    for (unsigned code = 6; code < 4096; ++code) {
+        if (code == (1u << width)) ++width;
+        writer.push(code, width);
+    }
+    writer.push(5, 12);
+    auto            encoded = rstd::move(writer).finish();
+    constexpr usize expected(4091 * 4092 / 2);
+    auto            decoder =
+        licompto::LzwDecoder::make(u8(2), u64(expected.to_primitive()), working_limit).unwrap();
+    array<u8, 4096> output {};
+    usize           offset {}, total {};
+    for (;;) {
+        auto step = decoder
+                        .process(encoded.as_slice().subslice(offset, encoded.len() - offset),
+                                 output.as_mut_slice(),
+                                 licompto::InputEnd::End)
+                        .unwrap();
+        offset += step.consumed;
+        total += step.written;
+        ASSERT_TRUE(step.written > usize());
+        EXPECT_EQ(output[step.written - usize(1)], u8(1));
+        if (step.status == licompto::StreamStatus::StreamEnd) break;
+        ASSERT_TRUE(step.status == licompto::StreamStatus::NeedOutput);
+    }
+    EXPECT_EQ(total, expected);
+    EXPECT_EQ(offset, encoded.len());
+}
+
 TEST(Lzw, GrowsToTwelveBitsAndDefersClearOnFullDictionary) {
     CodeWriter writer;
     Vec<u8>    expected;

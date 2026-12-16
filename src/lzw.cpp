@@ -11,36 +11,34 @@ constexpr unsigned lzw_max_width  = 12;
 constexpr unsigned lzw_table_size = 1u << lzw_max_width;
 
 struct LzwState {
-    const unsigned             min_width;
-    const unsigned             clear;
-    const unsigned             end;
-    const u64                  max_output;
-    const LzwTermination       termination;
-    unsigned                   width;
-    unsigned                   next;
-    unsigned                   previous = lzw_table_size;
-    u8                         previous_head {};
-    unsigned                   bit_buffer {}, bit_count {};
-    usize                      pending {};
-    u64                        total_in {}, total_out {};
-    bool                       failed = false, done = false;
-    array<u16, lzw_table_size> prefixes {};
-    array<u8, lzw_table_size>  suffixes {};
-    array<u8, lzw_table_size>  stack {};
+    using Count = rstd::uint64_t;
+    using Size  = rstd::size_t;
+
+    const unsigned                        min_width;
+    const unsigned                        clear;
+    const unsigned                        end;
+    const Count                           max_output;
+    const LzwTermination                  termination;
+    unsigned                              width;
+    unsigned                              next;
+    unsigned                              previous = lzw_table_size;
+    rstd::byte                            previous_head {};
+    unsigned                              bit_buffer {}, bit_count {};
+    unsigned                              pending {};
+    Count                                 total_in {}, total_out {};
+    bool                                  failed = false, done = false;
+    array<rstd::uint16_t, lzw_table_size> prefixes {};
+    array<rstd::byte, lzw_table_size>     suffixes {};
+    array<rstd::byte, lzw_table_size>     stack {};
 
     LzwState(unsigned min, u64 limit, LzwTermination stop) noexcept
         : min_width(min),
           clear(1u << min),
           end(clear + 1),
-          max_output(limit),
+          max_output(limit.to_primitive()),
           termination(stop),
           width(min + 1),
           next(end + 1) {}
-
-    auto fail(Error error) -> CodecResult<Progress> {
-        failed = true;
-        return Err(rstd::move(error).at(total_in, total_out));
-    }
 
     void reset() noexcept {
         width    = min_width + 1;
@@ -48,81 +46,108 @@ struct LzwState {
         previous = lzw_table_size;
     }
 
-    auto expand(unsigned code) noexcept -> bool {
-        const auto extends_previous = code == next;
-        if (code > next || (extends_previous && previous == lzw_table_size)) return false;
-
-        auto prefix = code;
-        if (extends_previous) {
-            stack[pending++] = previous_head;
-            prefix           = previous;
-        }
-        while (prefix >= clear) {
-            if (prefix <= end || prefix >= next || pending == stack.len()) return false;
-            const auto index = usize(prefix);
-            stack[pending++] = suffixes[index];
-            prefix           = prefixes[index].to_primitive();
-        }
-        if (pending == stack.len()) return false;
-        const auto head  = u8(prefix);
-        stack[pending++] = head;
-
-        if (previous != lzw_table_size && next < lzw_table_size) {
-            prefixes[usize(next)] = u16(previous);
-            suffixes[usize(next)] = head;
-            ++next;
-            if (width < lzw_max_width && next == (1u << width)) ++width;
-        }
-        previous      = code;
-        previous_head = head;
-        return true;
-    }
-
     auto process(slice<u8> input, mut_ref<u8[]> output, InputEnd input_end)
         -> CodecResult<Progress> {
-        if (failed) return Err(Error::InvalidState().at(total_in, total_out));
+        if (failed) return Err(Error::InvalidState().at(u64(total_in), u64(total_out)));
         if (done) return Ok(Progress { {}, {}, StreamStatus::StreamEnd });
 
-        usize consumed {}, written {};
-        for (;;) {
-            while (pending != usize() && total_out < max_output) {
-                if (written == output.len())
-                    return Ok(Progress { consumed, written, StreamStatus::NeedOutput });
-                output[written++] = stack[--pending];
-                ++total_out;
-            }
+        Size       consumed {}, written {};
+        const auto remaining = max_output - total_out;
+        const auto capacity  = Size(rstd::min(Count(output.len().to_primitive()), remaining));
+        const auto available =
+            Size(rstd::min(Count(input.len().to_primitive()), ~Count(0) - total_in));
+        const auto finish = [&](StreamStatus status) -> CodecResult<Progress> {
+            total_in += consumed;
+            total_out += written;
+            done = status == StreamStatus::StreamEnd;
+            return Ok(Progress { usize(consumed), usize(written), status });
+        };
+        const auto fail = [&](Error error) -> CodecResult<Progress> {
+            total_in += consumed;
+            total_out += written;
+            failed = true;
+            return Err(rstd::move(error).at(u64(total_in), u64(total_out)));
+        };
 
-            if (total_out == max_output) {
-                if (termination == LzwTermination::OutputSize) {
-                    done = true;
-                    return Ok(Progress { consumed, written, StreamStatus::StreamEnd });
+        [[unsafe]] {
+            const auto* source = input.as_raw_ptr();
+            auto*       dest   = output.as_raw_ptr();
+            auto*       prefix = prefixes.data();
+            auto*       suffix = suffixes.data();
+            auto*       tail   = stack.data() + lzw_table_size;
+            for (;;) {
+                if (pending && written < capacity) {
+                    const auto count = rstd::min(Size(pending), capacity - written);
+                    __builtin_memcpy(dest + written, tail - pending, count);
+                    pending -= unsigned(count);
+                    written += count;
                 }
-                if (pending != usize()) return fail(Error::LimitExceeded());
-            }
+                if (written == capacity) {
+                    if (written == remaining) {
+                        if (termination == LzwTermination::OutputSize)
+                            return finish(StreamStatus::StreamEnd);
+                        if (pending) return fail(Error::LimitExceeded());
+                    }
+                    if (pending) return finish(StreamStatus::NeedOutput);
+                }
 
-            while (bit_count < width && consumed < input.len()) {
-                if (total_in == u64::MAX) return fail(Error::LimitExceeded());
-                bit_buffer |= unsigned(input[consumed++].to_primitive()) << bit_count;
-                bit_count += 8;
-                ++total_in;
-            }
-            if (bit_count < width) {
-                if (input_end == InputEnd::End) return fail(Error::UnexpectedEof());
-                return Ok(Progress { consumed, written, StreamStatus::NeedInput });
-            }
+                while (bit_count < width) {
+                    if (consumed == available) {
+                        if (consumed != input.len().to_primitive())
+                            return fail(Error::LimitExceeded());
+                        if (input_end == InputEnd::End) return fail(Error::UnexpectedEof());
+                        return finish(StreamStatus::NeedInput);
+                    }
+                    bit_buffer |= unsigned(source[consumed++]) << bit_count;
+                    bit_count += 8;
+                }
+                const auto code = bit_buffer & ((1u << width) - 1);
+                bit_buffer >>= width;
+                bit_count -= width;
+                if (code == clear) {
+                    reset();
+                    continue;
+                }
+                if (code == end) {
+                    if (termination == LzwTermination::OutputSize)
+                        return fail(Error::InvalidData());
+                    return finish(StreamStatus::StreamEnd);
+                }
+                if (code > next || (code == next && previous == lzw_table_size))
+                    return fail(Error::InvalidData());
 
-            const auto code = bit_buffer & ((1u << width) - 1);
-            bit_buffer >>= width;
-            bit_count -= width;
-            if (code == end) {
-                if (termination == LzwTermination::OutputSize) return fail(Error::InvalidData());
-                done = true;
-                return Ok(Progress { consumed, written, StreamStatus::StreamEnd });
+                auto head = code;
+                if (code < clear && written < capacity) {
+                    dest[written++] = rstd::byte(code);
+                } else if (code > end && code < next && prefix[code] < clear &&
+                           capacity - written >= 2) {
+                    head            = prefix[code];
+                    dest[written++] = rstd::byte(head);
+                    dest[written++] = suffix[code];
+                } else {
+                    // A dictionary entry only refers to an older code. Even the next-code
+                    // case therefore fits in the 4096-byte stack, in forward output order.
+                    auto* first = tail;
+                    if (code == next) {
+                        *--first = previous_head;
+                        head     = previous;
+                    }
+                    while (head >= clear) {
+                        *--first = suffix[head];
+                        head     = prefix[head];
+                    }
+                    *--first = rstd::byte(head);
+                    pending  = unsigned(tail - first);
+                }
+                if (previous != lzw_table_size && next < lzw_table_size) {
+                    prefix[next] = rstd::uint16_t(previous);
+                    suffix[next] = rstd::byte(head);
+                    ++next;
+                    if (width < lzw_max_width && next == (1u << width)) ++width;
+                }
+                previous      = code;
+                previous_head = rstd::byte(head);
             }
-            if (code == clear)
-                reset();
-            else if (! expand(code))
-                return fail(Error::InvalidData());
         }
     }
 };
