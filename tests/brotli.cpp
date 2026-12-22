@@ -96,3 +96,41 @@ TEST(Brotli, UsesSharedAllocatorAndReleasesTables) {
     }
     EXPECT_EQ(budget.statistics().live_bytes, 0_usize);
 }
+
+TEST(Brotli, ResumesCompressedAndRawStreamsWithMovingPrefixes) {
+    const auto check = [](slice<u8> data, slice<u8> plain, bool preview) {
+        auto decoder = licompto::BrotliDecoder::make(plain.len()).unwrap();
+        bool partial = false;
+        for (usize i {}; i <= data.len(); ++i) {
+            Vec<u8> prefix;
+            prefix.extend_from_slice(data.subslice(usize(), i));
+            auto out = decoder.advance(prefix.as_slice());
+            ASSERT_TRUE(out.is_ok());
+            EXPECT_EQ(*out, plain.subslice(usize(), out->len()));
+            partial |= i < data.len() && ! out->is_empty();
+        }
+        if (preview) EXPECT_TRUE(partial);
+        ASSERT_TRUE(decoder.advance(data, licompto::InputEnd::End).is_ok());
+        auto output = rstd::move(decoder).take_output().unwrap();
+        EXPECT_EQ(output.as_slice(), plain);
+    };
+    check(compressed, expected, true);
+    check("\x0b\x05\x80hello world\x03"_bytes, "hello world"_bytes, true);
+    check("\x8b\x01\x80"
+          "abcd"
+          "\xb1\x00\x00\x40\x02\x20\x82\x08\x00"_bytes,
+          "abcdabcdabcdabcd"_bytes,
+          true);
+    check("\x2c\x01tag\x03"_bytes, ""_bytes, false);
+}
+
+TEST(Brotli, ValidatesEndAfterProgress) {
+    auto decoder = licompto::BrotliDecoder::make(11_usize).unwrap();
+    auto bytes   = "\x0b\x05\x80hello world"_bytes;
+    EXPECT_EQ(decoder.advance(bytes).unwrap(), "hello world"_bytes);
+    EXPECT_TRUE(decoder.advance(bytes, licompto::InputEnd::End).unwrap_err().is_UnexpectedEof());
+    EXPECT_TRUE(decoder.advance(bytes).unwrap_err().is_InvalidState());
+    auto trailing = licompto::BrotliDecoder::make(11_usize).unwrap();
+    ASSERT_TRUE(trailing.advance("\x06"_bytes).is_ok());
+    EXPECT_TRUE(trailing.advance("\x06\x00"_bytes).unwrap_err().is_TrailingData());
+}

@@ -106,8 +106,12 @@ constexpr auto copy_lengths = lengths<24>(2, { 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 1
 constexpr array<unsigned, 11> insert_groups { 0u, 0u, 0u, 0u, 8u, 8u, 0u, 16u, 8u, 16u, 16u };
 constexpr array<unsigned, 11> copy_groups { 0u, 8u, 0u, 8u, 0u, 8u, 16u, 0u, 16u, 8u, 16u };
 
-struct Blocks {
-    unsigned        count {}, current {}, previous { 1 }, remaining {};
+struct BlockPosition {
+    unsigned current {}, previous { 1 }, remaining {};
+};
+
+struct Blocks : BlockPosition {
+    unsigned        count {};
     array<u16, 258> type_storage {};
     array<u16, 26>  length_storage {};
     Table           type_table, length_table;
@@ -248,6 +252,31 @@ auto dictionary_data() -> slice<u8> {
     }
 }
 
+struct Model {
+    Blocks               literals, commands, distances;
+    unsigned             postfix {}, direct {};
+    array<unsigned, 256> modes {};
+    Trees                literal_trees, command_trees, distance_trees;
+
+    explicit Model(const SharedAllocator& allocator)
+        : literal_trees(allocator), command_trees(allocator), distance_trees(allocator) {}
+
+    auto read(Bits& bits) -> CodecResult<empty> {
+        rstd_try(literals.read(bits));
+        rstd_try(commands.read(bits));
+        rstd_try(distances.read(bits));
+        postfix = rstd_try(bits.read(2));
+        direct  = rstd_try(bits.read(4)) << postfix;
+        for (unsigned i = 0; i < literals.count; ++i) modes[usize(i)] = rstd_try(bits.read(2));
+        rstd_try(literal_trees.read_map(bits, literals.count * 64));
+        rstd_try(distance_trees.read_map(bits, distances.count * 4));
+        command_trees.count = commands.count;
+        rstd_try(literal_trees.read(bits, 256));
+        rstd_try(command_trees.read(bits, 704));
+        return distance_trees.read(bits, 16 + direct + (48u << postfix));
+    }
+};
+
 struct Stream {
     Bits               bits;
     usize              limit;
@@ -324,102 +353,194 @@ struct Stream {
         return Ok(((offset + more) << postfix) + lo + direct + 1);
     }
 
-    auto compressed(usize end) -> CodecResult<empty> {
-        Blocks literals, commands, distances;
-        rstd_try(literals.read(bits));
-        rstd_try(commands.read(bits));
-        rstd_try(distances.read(bits));
-        const auto           postfix = rstd_try(bits.read(2));
-        const auto           direct  = rstd_try(bits.read(4)) << postfix;
-        array<unsigned, 256> modes {};
-        for (unsigned i = 0; i < literals.count; ++i) modes[usize(i)] = rstd_try(bits.read(2));
-        Trees literal_trees(allocator), command_trees(allocator), distance_trees(allocator);
-        rstd_try(literal_trees.read_map(bits, literals.count * 64));
-        rstd_try(distance_trees.read_map(bits, distances.count * 4));
-        command_trees.count = commands.count;
-        rstd_try(literal_trees.read(bits, 256));
-        rstd_try(command_trees.read(bits, 704));
-        rstd_try(distance_trees.read(bits, 16 + direct + (48u << postfix)));
+    enum class State
+    {
+        Window,
+        Header,
+        Skip,
+        Raw,
+        Tables,
+        Command,
+        Literal,
+        Distance,
+        Done
+    };
+    State         state = State::Window;
+    Option<Model> model;
+    usize         received {}, retry {}, block_end {}, skip {}, literals_left {};
+    unsigned      copy_length {}, command_code {};
+    bool          last {}, final {}, command_progress {};
 
-        while (output.len() < end) {
-            const auto before       = output.len();
-            const auto offset       = bits.offset;
-            const auto available    = bits.available;
-            const auto command_type = rstd_try(commands.next(bits));
-            const auto code =
-                rstd_try(read_prefix_symbol(bits, command_trees.tables[usize(command_type)]));
-            const auto group  = usize(code >> 6);
-            const auto insert = usize(rstd_try(
-                insert_lengths[usize(insert_groups[group] + ((code >> 3) & 7))].read(bits)));
-            const auto copy =
-                rstd_try(copy_lengths[usize(copy_groups[group] + (code & 7))].read(bits));
-            if (insert > end - output.len()) return Err(Error::InvalidData());
-            for (usize i {}; i < insert; ++i) {
-                const auto type    = rstd_try(literals.next(bits));
-                const auto mode    = modes[usize(type)];
-                const auto context = literal_trees.count == 1 ? 0 : literal_context(mode, output);
-                const auto value   = rstd_try(literal_trees.symbol(bits, type * 64 + context));
-                if (output.len() == output.capacity())
-                    rstd_try(reserve(rstd::min(insert - i, usize(4096))));
-                output.push(u8(value));
-            }
-            if (output.len() == end) break;
-            unsigned symbol = 0;
-            if (code >= 128) {
-                const auto type = rstd_try(distances.next(bits));
-                symbol = rstd_try(distance_trees.symbol(bits, type * 4 + rstd::min(copy - 2, 3u)));
-            }
-            const auto back    = usize(rstd_try(distance(symbol, direct, postfix)));
-            const auto maximum = rstd::min(window, output.len());
-            if (back > maximum) {
-                rstd_try(word(copy, back - maximum - usize(1), end));
-                if (output.len() == before && bits.offset == offset && bits.available == available)
-                    return Err(Error::InvalidData());
-                continue;
-            }
-            if (usize(copy) > end - output.len()) return Err(Error::InvalidData());
+    void finish_block() {
+        model = None();
+        state = last ? State::Done : State::Header;
+    }
+
+    auto header() -> CodecResult<empty> {
+        last = rstd_try(bits.read(1)) != 0;
+        if (last && rstd_try(bits.read(1))) {
+            finish_block();
+            return Ok(empty {});
+        }
+        const auto nibbles = rstd_try(bits.read(2)) + 4;
+        if (nibbles == 7) {
+            if (rstd_try(bits.read(1))) return Err(Error::InvalidData());
+            const auto count  = rstd_try(bits.read(2));
+            const auto length = rstd_try(bits.read(8 * count));
+            if (count > 1 && ! (length >> ((count - 1) * 8))) return Err(Error::InvalidData());
+            rstd_try(bits.align());
+            skip  = usize(count ? length + 1 : 0);
+            state = State::Skip;
+            return Ok(empty {});
+        }
+        const auto raw = rstd_try(bits.read(nibbles * 4));
+        if (nibbles > 4 && ! (raw >> ((nibbles - 1) * 4))) return Err(Error::InvalidData());
+        const auto size = usize(raw + 1);
+        if (size > limit - output.len()) return Err(Error::LimitExceeded());
+        block_end = output.len() + size;
+        if (! last && rstd_try(bits.read(1))) {
+            rstd_try(bits.align());
+            state = State::Raw;
+        } else
+            state = State::Tables;
+        return Ok(empty {});
+    }
+
+    auto command() -> CodecResult<empty> {
+        const auto offset    = bits.offset;
+        const auto available = bits.available;
+        const auto type      = rstd_try(model->commands.next(bits));
+        const auto code =
+            rstd_try(read_prefix_symbol(bits, model->command_trees.tables[usize(type)]));
+        const auto group  = usize(code >> 6);
+        const auto insert = usize(
+            rstd_try(insert_lengths[usize(insert_groups[group] + ((code >> 3) & 7))].read(bits)));
+        copy_length = rstd_try(copy_lengths[usize(copy_groups[group] + (code & 7))].read(bits));
+        if (insert > block_end - output.len()) return Err(Error::InvalidData());
+        command_progress =
+            insert != usize() || bits.offset != offset || bits.available != available;
+        command_code  = code;
+        literals_left = insert;
+        state         = insert != usize() ? State::Literal : State::Distance;
+        return Ok(empty {});
+    }
+
+    auto literal() -> CodecResult<empty> {
+        const auto type    = rstd_try(model->literals.next(bits));
+        const auto mode    = model->modes[usize(type)];
+        const auto context = model->literal_trees.count == 1 ? 0 : literal_context(mode, output);
+        const auto value   = rstd_try(model->literal_trees.symbol(bits, type * 64 + context));
+        if (output.len() == output.capacity())
+            rstd_try(reserve(rstd::min(literals_left, usize(4096))));
+        output.push(u8(value));
+        if (--literals_left == usize()) {
+            if (output.len() == block_end)
+                finish_block();
+            else
+                state = State::Distance;
+        }
+        return Ok(empty {});
+    }
+
+    auto copy() -> CodecResult<empty> {
+        const auto before    = output.len();
+        const auto offset    = bits.offset;
+        const auto available = bits.available;
+        unsigned   symbol    = 0;
+        if (command_code >= 128) {
+            const auto type = rstd_try(model->distances.next(bits));
+            symbol          = rstd_try(
+                model->distance_trees.symbol(bits, type * 4 + rstd::min(copy_length - 2, 3u)));
+        }
+        const auto back    = usize(rstd_try(distance(symbol, model->direct, model->postfix)));
+        const auto maximum = rstd::min(window, output.len());
+        if (back > maximum) {
+            rstd_try(word(copy_length, back - maximum - usize(1), block_end));
+            if (! command_progress && output.len() == before && bits.offset == offset &&
+                bits.available == available)
+                return Err(Error::InvalidData());
+        } else {
+            if (usize(copy_length) > block_end - output.len()) return Err(Error::InvalidData());
             if (symbol)
                 recent = { static_cast<unsigned>(back.to_primitive()),
                            recent[usize()],
                            recent[usize(1)],
                            recent[usize(2)] };
-            rstd_try(reserve(usize(copy)));
-            for (unsigned i = 0; i < copy; ++i) {
-                output.push(u8(output[output.len() - back]));
-            }
+            rstd_try(reserve(usize(copy_length)));
+            for (unsigned i = 0; i < copy_length; ++i) output.push(u8(output[output.len() - back]));
+        }
+        if (output.len() == block_end)
+            finish_block();
+        else
+            state = State::Command;
+        return Ok(empty {});
+    }
+
+    auto step() -> CodecResult<empty> {
+        switch (state) {
+        case State::Window:
+            window = rstd_try(bits.window());
+            state  = State::Header;
+            break;
+        case State::Header: return header();
+        case State::Raw:
+        case State::Skip: {
+            const auto left  = state == State::Raw ? block_end - output.len() : skip;
+            const auto count = rstd::min(left, bits.bytes.len() - bits.offset);
+            if (left != usize() && count == usize()) return Err(Error::UnexpectedEof());
+            auto data = rstd_try(bits.aligned_bytes(count));
+            if (state == State::Raw) {
+                rstd_try(reserve(count));
+                output.extend_from_slice(data);
+            } else
+                skip -= count;
+            if (left == count) finish_block();
+            break;
+        }
+        case State::Tables:
+            model = Some(Model(allocator));
+            rstd_try(model->read(bits));
+            state = State::Command;
+            break;
+        case State::Command: return command();
+        case State::Literal: return literal();
+        case State::Distance: return copy();
+        case State::Done: return Err(Error::InvalidState());
         }
         return Ok(empty {});
     }
 
-    auto run() -> CodecResult<empty> {
-        window    = rstd_try(bits.window());
-        bool last = false;
-        while (! last) {
-            last = rstd_try(bits.read(1)) != 0;
-            if (last && rstd_try(bits.read(1))) break;
-            const auto nibbles = rstd_try(bits.read(2)) + 4;
-            if (nibbles == 7) {
-                if (rstd_try(bits.read(1))) return Err(Error::InvalidData());
-                const auto count  = rstd_try(bits.read(2));
-                const auto length = rstd_try(bits.read(8 * count));
-                if (count > 1 && ! (length >> ((count - 1) * 8))) return Err(Error::InvalidData());
-                rstd_try(bits.aligned_bytes(usize(count ? length + 1 : 0)));
-                continue;
+    auto run(slice<u8> prefix, InputEnd end) -> CodecResult<empty> {
+        if (prefix.len() < received || final) return Err(Error::InvalidState());
+        received = prefix.len();
+        final    = end == InputEnd::End;
+        if (! final && received < retry) return Ok(empty {});
+        bits.bytes = prefix;
+        while (state != State::Done) {
+            const auto     saved = bits;
+            BlockPosition  unused;
+            BlockPosition& position = state == State::Command    ? model->commands
+                                      : state == State::Literal  ? model->literals
+                                      : state == State::Distance ? model->distances
+                                                                 : unused;
+            const auto     cursor   = position;
+            auto           status   = step();
+            if (status) continue;
+            if (final || ! status.as_ref().unwrap_err().is_UnexpectedEof()) return status;
+            if (state == State::Tables) {
+                model = None();
+                // Bound repeated work while the entropy tables are incomplete.
+                retry = received.saturating_add(
+                    rstd::cmp::max(usize(1), (received - saved.offset) / usize(4)));
             }
-            const auto raw = rstd_try(bits.read(nibbles * 4));
-            if (nibbles > 4 && ! (raw >> ((nibbles - 1) * 4))) return Err(Error::InvalidData());
-            const auto size = usize(raw + 1);
-            if (size > limit - output.len()) return Err(Error::LimitExceeded());
-            if (! last && rstd_try(bits.read(1))) {
-                const auto data = rstd_try(bits.aligned_bytes(size));
-                rstd_try(reserve(size));
-                output.extend_from_slice(data);
-            } else {
-                rstd_try(compressed(output.len() + size));
-            }
+            position   = cursor;
+            bits       = saved;
+            bits.bytes = {};
+            return Ok(empty {});
         }
         rstd_try(bits.align());
         if (bits.offset != bits.bytes.len()) return Err(Error::TrailingData());
+        bits.bytes = {};
         return Ok(empty {});
     }
 };
@@ -427,10 +548,47 @@ struct Stream {
 
 namespace licompto
 {
+BrotliDecoder::BrotliDecoder(Storage state) noexcept: stream_(Some(rstd::move(state))) {
+}
+BrotliDecoder::BrotliDecoder(BrotliDecoder&& other) noexcept: stream_(other.stream_.take()) {
+}
+auto BrotliDecoder::operator=(BrotliDecoder&& other) noexcept -> BrotliDecoder& {
+    if (this != &other) stream_ = other.stream_.take();
+    return *this;
+}
+BrotliDecoder::~BrotliDecoder() = default;
+
+auto BrotliDecoder::make(usize limit, SharedAllocator allocator) -> CodecResult<BrotliDecoder> {
+    auto control = allocator.clone();
+    auto made    = Storage::try_make_in(rstd::move(control),
+                                        brotli::Stream { {}, limit, rstd::move(allocator) });
+    if (! made) return Err(Error::Allocation());
+    return Ok(BrotliDecoder(made.unwrap()));
+}
+
+auto BrotliDecoder::advance(slice<u8> prefix, InputEnd end) -> CodecResult<slice<u8>> {
+    if (! stream_) return Err(Error::InvalidState());
+    auto& stream = **stream_;
+    auto  result = stream.run(prefix, end);
+    if (! result) {
+        auto error = result.unwrap_err().at(stream.bits.offset.as_cast<u64>(),
+                                            stream.output.len().as_cast<u64>());
+        stream_    = None();
+        return Err(rstd::move(error));
+    }
+    return Ok(stream.output.as_slice());
+}
+
+auto BrotliDecoder::take_output() && -> CodecResult<brotli::Buffer<u8>> {
+    if (! stream_ || ! (*stream_)->final) return Err(Error::InvalidState());
+    auto state = stream_.take().unwrap();
+    return Ok(rstd::move(state->output));
+}
+
 auto decode_brotli(slice<u8> input, usize max_output_bytes, SharedAllocator allocator)
     -> CodecResult<brotli::Buffer<u8>> {
-    brotli::Stream stream { { input }, max_output_bytes, rstd::move(allocator) };
-    auto           result = stream.run();
+    brotli::Stream stream { {}, max_output_bytes, rstd::move(allocator) };
+    auto           result = stream.run(input, InputEnd::End);
     if (result.is_err())
         return Err(result.unwrap_err().at(stream.bits.offset.as_cast<u64>(),
                                           stream.output.len().as_cast<u64>()));

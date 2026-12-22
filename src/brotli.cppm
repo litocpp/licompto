@@ -7,8 +7,29 @@ import :huffman;
 using namespace rstd::prelude;
 using rstd::alloc::SharedAllocator;
 
+namespace licompto::brotli
+{
+struct Stream;
+}
+
 export namespace licompto
 {
+class BrotliDecoder {
+    using Storage = Box<brotli::Stream, SharedAllocator>;
+    Option<Storage> stream_;
+    explicit BrotliDecoder(Storage state) noexcept;
+
+public:
+    BrotliDecoder(BrotliDecoder&&) noexcept;
+    auto operator=(BrotliDecoder&&) noexcept -> BrotliDecoder&;
+    ~BrotliDecoder();
+    static auto make(usize max_output_bytes, SharedAllocator allocator = {})
+        -> CodecResult<BrotliDecoder>;
+    // The input prefix may move. The returned output prefix is valid until the next call.
+    auto advance(slice<u8> prefix, InputEnd end = InputEnd::More) -> CodecResult<slice<u8>>;
+    auto take_output() && -> CodecResult<::alloc::vec::Vec<u8, SharedAllocator>>;
+};
+
 // Decodes exactly one RFC 7932 stream. The allocator owns the output and temporary tables.
 auto decode_brotli(slice<u8> input, usize max_output_bytes, SharedAllocator allocator = {})
     -> CodecResult<::alloc::vec::Vec<u8, SharedAllocator>>;
