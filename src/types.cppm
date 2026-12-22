@@ -161,7 +161,7 @@ struct Impl<fmt::Display, licompto::Error> : ImplBase<licompto::Error> {
 template<>
 struct Impl<fmt::Debug, licompto::Error> : Impl<fmt::Display, licompto::Error> {};
 template<>
-struct Impl<error::Error, licompto::Error> : DefaultInImpl<error::Error, licompto::Error> {
+struct Impl<error::Error, licompto::Error> : ImplBase<licompto::Error> {
     auto source() const noexcept -> Option<error::ErrorRef> {
         RSTD_MATCH(this->self()) {
             RSTD_CASE(Io, cause) {
